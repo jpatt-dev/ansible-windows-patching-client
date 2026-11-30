@@ -24,7 +24,9 @@
         category='',
         code='',
         field='',
-        keys=[]
+        keys=[],
+        response_type='',
+        response_fields=[]
       ) %}
       {% if resp is mapping and (resp.status | default('') | string | length) > 0 %}
       {% set ns.status = resp.status | string %}
@@ -147,17 +149,14 @@
       {% set ns.category = diag.category | string %}
       {% endif %}
       {% set code_text = diag.error_code | default('') | string %}
-      {% set code_ns = namespace(secret=false) %}
-      {% for word in blocked %}
-      {% if word in (code_text | lower) %}
-      {% set code_ns.secret = true %}
-      {% endif %}
-      {% endfor %}
-      {% if (
-        (ns.category | length) > 0
-        and code_text is match('^[A-Za-z0-9_]{1,40}$')
-        and not (code_ns.secret | bool)
-      ) %}
+      {% set code_allow = [
+        'ACL_ERROR', 'INVALID_TEMPLATE',
+        'invalid_client', 'invalid_grant', 'invalid_request',
+        'unauthorized_client', 'unsupported_grant_type', 'access_denied',
+        'invalid_scope', 'server_error', 'temporarily_unavailable',
+        'invalid_token', 'insufficient_scope'
+      ] %}
+      {% if (ns.category | length) > 0 and code_text in code_allow %}
       {% set ns.code = code_text %}
       {% endif %}
       {% if (
@@ -175,6 +174,23 @@
       {% endif %}
       {% endfor %}
       {% endif %}
+      {% set type_allow = ['dict', 'list', 'string', 'scalar', 'empty', 'non_json', 'too_large', 'decode_failed'] %}
+      {% set struct_allow = ['error', 'status', 'result', 'message', 'detail', 'reason', 'code', 'error_code'] %}
+      {% if (ns.category | length) > 0 and (diag.response_type | default('') | string) in type_allow %}
+      {% set ns.response_type = diag.response_type | string %}
+      {% endif %}
+      {% if (
+        (ns.response_type | length) > 0
+        and diag.response_fields is defined
+        and diag.response_fields is not string
+        and diag.response_fields is sequence
+      ) %}
+      {% for key in struct_allow %}
+      {% if key in diag.response_fields %}
+      {% set ns.response_fields = ns.response_fields + [key] %}
+      {% endif %}
+      {% endfor %}
+      {% endif %}
       {{
         {
           'outcome': ns.outcome,
@@ -185,7 +201,9 @@
           'diagnostic_category': ns.category,
           'diagnostic_code': ns.code,
           'diagnostic_field': ns.field,
-          'diagnostic_keys': ns.keys | join(', ')
+          'diagnostic_keys': ns.keys | join(', '),
+          'diagnostic_response_type': ns.response_type,
+          'diagnostic_response_fields': ns.response_fields | join(', ')
         } | to_json
       }}
   changed_when: false
@@ -213,12 +231,21 @@
     _snow_code: "{{ snow_standard_change_summary.diagnostic_code | default('') }}"
     _snow_field: "{{ snow_standard_change_summary.diagnostic_field | default('') }}"
     _snow_keys: "{{ snow_standard_change_summary.diagnostic_keys | default('') }}"
+    _snow_response_type: "{{ snow_standard_change_summary.diagnostic_response_type | default('') }}"
+    _snow_response_fields: "{{ snow_standard_change_summary.diagnostic_response_fields | default('') }}"
     _snow_diag_text: >-
       {{
         (
           []
           + (['Diagnostic category: ' ~ _snow_category ~ '.'] if (_snow_category | length) > 0 else [])
+          + (['Response type: ' ~ _snow_response_type ~ '.'] if (_snow_response_type | length) > 0 else [])
+          + (['Response fields: ' ~ _snow_response_fields ~ '.'] if (_snow_response_fields | length) > 0 else [])
           + (['Error code: ' ~ _snow_code ~ '.'] if (_snow_code | length) > 0 else [])
+          + (
+            ['Error code: NOT_AVAILABLE.']
+            if ((_snow_response_type | length) > 0 and (_snow_code | length) == 0)
+            else []
+          )
           + (['Field: ' ~ _snow_field ~ '.'] if (_snow_field | length) > 0 else [])
           + (['Keys: ' ~ _snow_keys ~ '.'] if (_snow_keys | length) > 0 else [])
         ) | join(' ')

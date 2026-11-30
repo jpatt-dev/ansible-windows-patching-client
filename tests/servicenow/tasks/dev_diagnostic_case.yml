@@ -60,5 +60,35 @@
         (item.expect_field | length) > 0
         or ('planned_start_date' not in standard_change_error)
       - "'user_secret' not in standard_change_error"
+      - "'sn_client_id' not in standard_change_error"
+      - "'sn_client_secret' not in standard_change_error"
+      - "'access_token' not in standard_change_error"
+      - "'refresh_token' not in standard_change_error"
+      - "'CLIENTSECRET' not in standard_change_error"
+      - "'SUPERSECRET' not in standard_change_error"
+      - "'TOKENSECRET' not in standard_change_error"
+      - "'SESSIONSECRET' not in standard_change_error"
       - "'The POST was not retried' in standard_change_error"
+      - >-
+        item.expect_response_type is not defined
+        or (snow_standard_change_summary.diagnostic_response_type | default('')) == item.expect_response_type
+      - >-
+        item.expect_response_type is not defined
+        or (item.expect_response_type | length) == 0
+        or ('Response type: ' ~ item.expect_response_type ~ '.') in standard_change_error
+      - >-
+        item.expect_response_type is not defined
+        or (item.expect_response_type | length) > 0
+        or ('Response type:' not in standard_change_error)
+      - >-
+        item.expect_response_fields is not defined
+        or (snow_standard_change_summary.diagnostic_response_fields | default('')) == item.expect_response_fields
+      - >-
+        item.expect_response_fields is not defined
+        or (item.expect_response_fields | length) == 0
+        or ('Response fields: ' ~ item.expect_response_fields ~ '.') in standard_change_error
+      - >-
+        item.expect_response_fields is not defined
+        or (item.expect_response_fields | length) > 0
+        or ('Response fields:' not in standard_change_error)
     fail_msg: "{{ item.label }} leaked or misclassified. error={{ standard_change_error | default('') }}"

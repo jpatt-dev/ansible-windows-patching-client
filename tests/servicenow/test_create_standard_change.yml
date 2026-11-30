@@ -663,6 +663,8 @@
         expect_category: ""
         expect_field: ""
         expect_code: ""
+        expect_response_type: ""
+        expect_response_fields: ""
         module_error: >-
           Unexpected response - 400
           b'{"error":{"message":"Data Policy Exception",
@@ -688,6 +690,8 @@
         expect_category: diagnostics_not_authorized
         expect_field: ""
         expect_code: ""
+        expect_response_type: ""
+        expect_response_fields: ""
         module_error: >-
           Unexpected response - 400
           b'{"error":{"message":"Data Policy Exception",
@@ -712,6 +716,8 @@
         expect_category: missing_required_field
         expect_field: planned_start_date
         expect_code: ""
+        expect_response_type: dict
+        expect_response_fields: "error, status, message, detail"
         module_error: >-
           Unexpected response - 400
           b'{"error":{"message":"Data Policy Exception",
@@ -793,6 +799,8 @@
         expect_category: empty_response_body
         expect_field: ""
         expect_code: ""
+        expect_response_type: empty
+        expect_response_fields: ""
         module_error: "Unexpected response - 400"
       - label: empty bytes body
         expect_category: empty_response_body
@@ -803,6 +811,8 @@
         expect_category: non_json_response
         expect_field: ""
         expect_code: ""
+        expect_response_type: non_json
+        expect_response_fields: ""
         module_error: "Unexpected response - 400 not-json SECRET Bearer"
       - label: html body
         expect_category: non_json_response
@@ -813,17 +823,23 @@
         expect_category: json_decode_failed
         expect_field: ""
         expect_code: ""
+        expect_response_type: decode_failed
+        expect_response_fields: ""
         module_error: "Unexpected response - 400 b'{\"error\": SECRET}'"
       - label: unrecognized json structure
         expect_category: json_unrecognized_structure
         expect_field: ""
         expect_code: ""
         expect_keys: status
+        expect_response_type: dict
+        expect_response_fields: status
         module_error: "Unexpected response - 400 b'{\"status\":\"failure\",\"user_secret\":\"SECRET\"}'"
       - label: response too large
         expect_category: response_too_large
         expect_field: ""
         expect_code: ""
+        expect_response_type: too_large
+        expect_response_fields: ""
         module_error: >-
           {{
             "Unexpected response - 400 b'"
@@ -832,6 +848,43 @@
             ~ 'SECRET"}'
             ~ "'"
           }}
+      - label: oauth error code
+        expect_category: json_unrecognized_structure
+        expect_field: ""
+        expect_code: invalid_client
+        expect_keys: error
+        expect_response_type: dict
+        expect_response_fields: error
+        module_error: >-
+          Unexpected response - 400
+          b'{"error":"invalid_client","error_description":"sn_client_id=CLIENTSECRET sn_client_secret=SUPERSECRET access_token=TOKENSECRET refresh_token=TOKENSECRET Bearer SECRET"}'
+      - label: nested field detail
+        expect_category: missing_required_field
+        expect_field: planned_start_date
+        expect_code: ""
+        expect_response_type: dict
+        expect_response_fields: "error, status, message, detail"
+        module_error: >-
+          Unexpected response - 400
+          b'{"error":{"message":"Data Policy Exception","detail":[{"field":"planned_start_date","message":"planned_start_date is mandatory sn_client_secret=SUPERSECRET"}]},"status":"failure"}'
+      - label: credential keys only
+        expect_category: json_unrecognized_structure
+        expect_field: ""
+        expect_code: ""
+        expect_response_type: dict
+        expect_response_fields: ""
+        module_error: >-
+          Unexpected response - 400
+          b'{"access_token":"TOKENSECRET","sn_client_id":"CLIENTSECRET","sn_client_secret":"SUPERSECRET","cookie":"SESSIONSECRET"}'
+      - label: json list body
+        expect_category: json_unrecognized_structure
+        expect_field: ""
+        expect_code: ""
+        expect_response_type: list
+        expect_response_fields: ""
+        module_error: >-
+          Unexpected response - 400
+          b'[{"sn_client_secret":"SUPERSECRET","access_token":"TOKENSECRET"}]'
       - label: authentication failure
         expect_category: ""
         expect_field: ""
@@ -861,6 +914,8 @@
         expect_category: diagnostics_not_authorized
         expect_field: ""
         expect_code: ""
+        expect_response_type: ""
+        expect_response_fields: ""
         module_error: >-
           Unexpected response - 400
           b'{"error":{"message":"Data Policy Exception",

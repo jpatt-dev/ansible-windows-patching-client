@@ -58,7 +58,10 @@
         (_snow_tail[2:-1] | trim)
         if (
           (_snow_tail | length) >= 3
-          and _snow_tail is match('^b[\'"].*[\'\"]$')
+          and (
+            _snow_tail is match("^b'.*'$")
+            or _snow_tail is match('^b".*"$')
+          )
         )
         else (_snow_tail | trim)
       }}
@@ -95,7 +98,7 @@
     - name: Record a JSON body over the size limit
       when:
         - _snow_parse_class == ''
-        - (_snow_inner | length) > 4000
+        - (_snow_tail | string | length) > 4000
       ansible.builtin.set_fact:
         _snow_parse_class: response_too_large
       no_log: true
@@ -106,7 +109,15 @@
       block:
         - name: Decode the JSON object embedded in the module error
           ansible.builtin.set_fact:
-            _snow_http_error_parsed: "{{ _snow_decoded | from_json }}"
+            _snow_http_error_parsed: >-
+              {{
+                _snow_decoded
+                if (
+                  _snow_decoded is mapping
+                  or _snow_decoded is not string
+                )
+                else (_snow_decoded | from_json)
+              }}
             _snow_parse_class: parsed
           no_log: true
       rescue:
@@ -172,7 +183,7 @@
       {% endif %}
       {% endfor %}
       {% endif %}
-      {% set ns = namespace(category='', code='', field='', keys=[], show=false) %}
+      {% set ns = namespace(category='', code='', field='', keys=[], show=false, type='', fields=[]) %}
       {% if (not (_snow_opt_in | bool)) or (_snow_withhold | bool) %}
       {% elif not dev_https %}
       {% set ns.show = true %}
@@ -201,15 +212,76 @@
       {% set ns.category = 'json_unrecognized_structure' %}
       {% set ns.keys = key_ns.found %}
       {% endif %}
-      {% if ns.show and message is match('^[A-Za-z0-9_]{1,40}$') %}
-      {% set ns.code = message %}
+      {% if ns.show and _snow_parse_class == 'parsed' and parsed is mapping %}
+      {% set code_allow = [
+        'ACL_ERROR', 'INVALID_TEMPLATE',
+        'invalid_client', 'invalid_grant', 'invalid_request',
+        'unauthorized_client', 'unsupported_grant_type', 'access_denied',
+        'invalid_scope', 'server_error', 'temporarily_unavailable',
+        'invalid_token', 'insufficient_scope'
+      ] %}
+      {% set picked = namespace(items=[]) %}
+      {% if parsed.error is defined and parsed.error is string %}
+      {% set picked.items = picked.items + [parsed.error] %}
+      {% elif parsed.error is defined and parsed.error is mapping %}
+      {% if parsed.error.message is defined and parsed.error.message is string %}
+      {% set picked.items = picked.items + [parsed.error.message] %}
       {% endif %}
-      {% if (ns.code | length) > 0 %}
-      {% for word in blocked %}
-      {% if word in (ns.code | lower) %}
-      {% set ns.code = '' %}
+      {% if parsed.error.code is defined and parsed.error.code is string %}
+      {% set picked.items = picked.items + [parsed.error.code] %}
+      {% endif %}
+      {% if parsed.error.error is defined and parsed.error.error is string %}
+      {% set picked.items = picked.items + [parsed.error.error] %}
+      {% endif %}
+      {% endif %}
+      {% if parsed.result is defined and parsed.result is mapping and parsed.result.error is defined %}
+      {% if parsed.result.error is string %}
+      {% set picked.items = picked.items + [parsed.result.error] %}
+      {% elif parsed.result.error is mapping and parsed.result.error.message is defined and parsed.result.error.message is string %}
+      {% set picked.items = picked.items + [parsed.result.error.message] %}
+      {% endif %}
+      {% endif %}
+      {% for candidate in picked.items %}
+      {% if (ns.code | length) == 0 and (candidate | string) in code_allow %}
+      {% set ns.code = candidate | string %}
       {% endif %}
       {% endfor %}
+      {% endif %}
+      {% if ns.show %}
+      {% if _snow_parse_class == 'empty_response_body' %}
+      {% set ns.type = 'empty' %}
+      {% elif _snow_parse_class == 'non_json_response' %}
+      {% set ns.type = 'non_json' %}
+      {% elif _snow_parse_class == 'json_decode_failed' %}
+      {% set ns.type = 'decode_failed' %}
+      {% elif _snow_parse_class == 'response_too_large' %}
+      {% set ns.type = 'too_large' %}
+      {% elif _snow_parse_class == 'parsed' and parsed is mapping %}
+      {% set ns.type = 'dict' %}
+      {% elif _snow_parse_class == 'parsed' and parsed is string %}
+      {% set ns.type = 'string' %}
+      {% elif _snow_parse_class == 'parsed' and parsed is sequence %}
+      {% set ns.type = 'list' %}
+      {% elif _snow_parse_class == 'parsed' %}
+      {% set ns.type = 'scalar' %}
+      {% endif %}
+      {% endif %}
+      {% if ns.show and ns.type == 'dict' %}
+      {% set struct_allow = ['error', 'status', 'result', 'message', 'detail', 'reason', 'code', 'error_code'] %}
+      {% set struct_ns = namespace(found=[]) %}
+      {% for key in struct_allow %}
+      {% if key in parsed and key not in struct_ns.found %}
+      {% set struct_ns.found = struct_ns.found + [key] %}
+      {% endif %}
+      {% endfor %}
+      {% set nested_error = parsed.error if (parsed.error is defined and parsed.error is mapping) else {} %}
+      {% set nested_result = parsed.result if (parsed.result is defined and parsed.result is mapping) else {} %}
+      {% for key in struct_allow %}
+      {% if (key in nested_error or key in nested_result) and key not in struct_ns.found %}
+      {% set struct_ns.found = struct_ns.found + [key] %}
+      {% endif %}
+      {% endfor %}
+      {% set ns.fields = struct_ns.found %}
       {% endif %}
       {% if ns.category in ['missing_required_field', 'invalid_field'] and detail is string %}
       {% for token in detail | regex_findall('([a-z][a-z0-9_]{1,40}) is (?:mandatory|required|invalid|missing)') %}
@@ -224,14 +296,29 @@
       {% endif %}
       {% endfor %}
       {% endif %}
-      {% elif ns.category in ['missing_required_field', 'invalid_field'] and detail is not string and detail is sequence and (detail | length) > 0 %}
+      {% elif detail is not string and detail is sequence and (detail | length) > 0 %}
       {% set named_item = detail[0] %}
       {% if named_item is string and named_item in approved and named_item not in blocked %}
       {% set ns.field = named_item %}
       {% elif named_item is mapping %}
-      {% set named = named_item.field | default(named_item.name | default('')) | string %}
-      {% if named in approved and named not in blocked %}
-      {% set ns.field = named %}
+      {% set name_ns = namespace(value=(named_item.field | default(named_item.name | default('')) | string)) %}
+      {% set item_message = named_item.message | default('') | string if (named_item.message is defined and named_item.message is string) else '' %}
+      {% if (name_ns.value | length) == 0 %}
+      {% for token in item_message | regex_findall('([a-z][a-z0-9_]{1,40}) is (?:mandatory|required|invalid|missing)') %}
+      {% if (name_ns.value | length) == 0 and token in approved and token not in blocked %}
+      {% set name_ns.value = token %}
+      {% endif %}
+      {% endfor %}
+      {% endif %}
+      {% if name_ns.value in approved and name_ns.value not in blocked %}
+      {% set ns.field = name_ns.value %}
+      {% if ns.category in ['json_unrecognized_structure', 'invalid_request_body'] %}
+      {% if 'invalid' in (item_message | lower) and 'mandatory' not in (item_message | lower) and 'required' not in (item_message | lower) and 'missing' not in (item_message | lower) %}
+      {% set ns.category = 'invalid_field' %}
+      {% elif 'mandatory' in (item_message | lower) or 'required' in (item_message | lower) or 'missing' in (item_message | lower) %}
+      {% set ns.category = 'missing_required_field' %}
+      {% endif %}
+      {% endif %}
       {% endif %}
       {% endif %}
       {% elif ns.category in ['missing_required_field', 'invalid_field'] and detail is mapping and (detail.keys() | list | length) == 1 %}
@@ -249,6 +336,8 @@
           'category': ns.category,
           'error_code': ns.code,
           'field': ns.field,
-          'top_keys': ns.keys
+          'top_keys': ns.keys,
+          'response_type': ns.type,
+          'response_fields': ns.fields
         } | to_json
       }}
