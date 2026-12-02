@@ -1,0 +1,128 @@
+---
+- name: Normalize the instance and template
+  ansible.builtin.set_fact:
+    snow_standard_change_instance: "{{ snow_instance_url | trim | regex_replace('/+$', '') }}"
+    snow_standard_change_template: "{{ snow_standard_change_template_id | trim }}"
+
+- name: Reject an instance or template that cannot be posted
+  ansible.builtin.assert:
+    that:
+      - snow_standard_change_instance is match('^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$')
+      - _snow_allowed is match('^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$')
+      - snow_standard_change_instance == _snow_allowed
+      - snow_standard_change_template is match('^[A-Za-z0-9_.-]{1,80}$')
+      - snow_standard_change_template is not search('\\.\\.')
+    fail_msg: >-
+      snow_instance_url must be an https host with no user, password, or
+      path, and it must exactly match snow_nonproduction_instance_url.
+      snow_standard_change_template_id must be one path token.
+      No ServiceNow request was sent.
+  vars:
+    _snow_allowed: "{{ snow_nonproduction_instance_url | trim | regex_replace('/+$', '') }}"
+
+- name: Stop when creation is not authorized
+  when: not (snow_confirm_create | bool)
+  ansible.builtin.fail:
+    msg: >-
+      snow_confirm_create is false. No ServiceNow request was sent.
+
+- name: Stop before a write in check mode
+  when: ansible_check_mode | bool
+  ansible.builtin.fail:
+    msg: Check mode is on. No ServiceNow request was sent.
+
+- name: Compare SN_HOST with the validated instance
+  ansible.builtin.set_fact:
+    snow_credential_failure: "{{ _snow_credential_failure }}"
+  no_log: true
+  vars:
+    _snow_host: "{{ lookup('ansible.builtin.env', 'SN_HOST') | trim | regex_replace('/+$', '') }}"
+    _snow_credential_failure: >-
+      {{
+        'missing_host' if (_snow_host | length) == 0
+        else ('ok' if _snow_host == snow_standard_change_instance else 'host_mismatch')
+      }}
+
+- name: Require SN_HOST to match the instance
+  when: snow_credential_failure != 'ok'
+  ansible.builtin.fail:
+    msg: >-
+      The ServiceNow instance could not be bound ({{ snow_credential_failure }}).
+      SN_HOST must exactly match snow_instance_url.
+      No ServiceNow request was sent.
+
+- name: Send one Standard Change request  # noqa: args[module]
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+  servicenow.itsm.api:
+    instance:
+      host: "{{ snow_standard_change_instance }}"
+      validate_certs: true
+      timeout: 60
+    api_path: "api/sn_chg_rest/change/standard/{{ snow_standard_change_template }}"
+    action: post
+    data: "{{ snow_change_payload }}"
+  register: snow_standard_change_response
+  no_log: true
+
+- name: Require a response record
+  when: snow_standard_change_response.record | default({}) is not mapping
+  ansible.builtin.fail:
+    msg: >-
+      The Standard Change response did not contain a change record.
+      The POST was not retried. No change number was published.
+
+- name: Read the returned change identity
+  ansible.builtin.set_fact:
+    snow_returned_change_number: "{{ _number | string | trim }}"
+    snow_returned_change_sys_id: "{{ _sys_id | string | trim | lower }}"
+  no_log: true
+  vars:
+    _record: "{{ snow_standard_change_response.record }}"
+    _number_field: "{{ _record.number | default('') }}"
+    _sys_field: "{{ _record.sys_id | default('') }}"
+    _number: >-
+      {{
+        _number_field.value | default('')
+        if (_number_field is mapping and (_number_field.value | default('')) | length > 0)
+        else (
+          _number_field.display_value | default('')
+          if (_number_field is mapping)
+          else _number_field
+        )
+      }}
+    _sys_id: >-
+      {{
+        _sys_field.value | default('')
+        if (_sys_field is mapping and (_sys_field.value | default('')) | length > 0)
+        else (
+          _sys_field.display_value | default('')
+          if (_sys_field is mapping)
+          else _sys_field
+        )
+      }}
+
+- name: Publish the change after its number and sys_id are confirmed
+  when:
+    - snow_returned_change_number is match('^CHG[0-9]+$')
+    - snow_returned_change_sys_id is match('^[0-9a-f]{32}$')
+  ansible.builtin.set_fact:
+    snow_standard_change_number: "{{ snow_returned_change_number }}"
+    snow_standard_change_sys_id: "{{ snow_returned_change_sys_id }}"
+    snow_prepare_change_number: "{{ snow_returned_change_number }}"
+    snow_prepare_change_sys_id: "{{ snow_returned_change_sys_id }}"
+    snow_prepare_created_this_run: true
+    snow_standard_change_result:
+      success: true
+      number: "{{ snow_returned_change_number }}"
+      sys_id: "{{ snow_returned_change_sys_id }}"
+
+- name: Stop when the response has no confirmed change identity
+  when: not (snow_prepare_created_this_run | default(false) | bool)
+  ansible.builtin.fail:
+    msg: >-
+      The Standard Change response did not contain a confirmed change
+      number and sys_id. The POST was not retried. Check ServiceNow
+      before running this job again. No change number was published.

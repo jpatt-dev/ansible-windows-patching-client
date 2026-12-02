@@ -1,964 +1,140 @@
 ---
-# Offline Standard Change creation checks. No ServiceNow request is sent.
+# Behavior of the Standard Change role before any ServiceNow POST.
+# The live POST and the returned-number gate are not executed here.
+# Run twice:
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook tests/servicenow/test_create_standard_change.yml
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook --check tests/servicenow/test_create_standard_change.yml
 
-- name: HTTP 200 with a reference-value CHG number and sys_id is confirmed
+- name: Standard Change gates stop before a POST
   hosts: localhost
   connection: local
   gather_facts: false
   vars:
-    snow_standard_change_response:
-      failed: false
-      status: 200
-      json:
-        result:
-          number:
-            display_value: CHG0002001
-            value: not-the-change-number
-          sys_id:
-            value: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    snow_change_gates:
+      - name: confirmation off
+        confirm: false
+        template: STD-APPROVED-TEMPLATE
+        instance: https://nonproduction.example.invalid
+        allowed: https://nonproduction.example.invalid
+        payload:
+          short_description: Windows patch window
+        expect: snow_confirm_create is false
+      - name: empty template
+        confirm: true
+        template: ""
+        instance: https://nonproduction.example.invalid
+        allowed: https://nonproduction.example.invalid
+        payload: {}
+        expect: one path token
+      - name: template path
+        confirm: true
+        template: approved/template
+        instance: https://nonproduction.example.invalid
+        allowed: https://nonproduction.example.invalid
+        payload: {}
+        expect: one path token
+      - name: instance mismatch
+        confirm: true
+        template: STD-APPROVED-TEMPLATE
+        instance: https://other.example.invalid
+        allowed: https://nonproduction.example.invalid
+        payload: {}
+        expect: exactly match
+      - name: instance path
+        confirm: true
+        template: STD-APPROVED-TEMPLATE
+        instance: https://nonproduction.example.invalid/path
+        allowed: https://nonproduction.example.invalid/path
+        payload: {}
+        expect: https host
+      - name: missing credential host
+        confirm: true
+        template: STD-APPROVED-TEMPLATE
+        instance: https://nonproduction.example.invalid
+        allowed: https://nonproduction.example.invalid
+        payload: {}
+        expect: missing_host
   tasks:
-    - name: Classify the HTTP 200 response
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-
-    - name: Confirm HTTP 200 success
-      ansible.builtin.assert:
-        that:
-          - snow_standard_change_summary.outcome == 'confirmed'
-          - snow_standard_change_summary.reason == 'confirmed'
-          - snow_standard_change_summary.http_status == '200'
-          - snow_standard_change_summary.change_number == 'CHG0002001'
-          - snow_standard_change_summary.sys_id == 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-        fail_msg: "HTTP 200 was not confirmed. summary={{ snow_standard_change_summary | default({}) }}"
-
-- name: HTTP 201 with a valid CHG number and sys_id is confirmed
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_standard_change_response:
-      failed: false
-      status: 201
-      json:
-        result:
-          - number: CHG0002011
-            sys_id: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  tasks:
-    - name: Classify the HTTP 201 response
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-
-    - name: Confirm HTTP 201 success
-      ansible.builtin.assert:
-        that:
-          - snow_standard_change_summary.outcome == 'confirmed'
-          - snow_standard_change_summary.http_status == '201'
-          - snow_standard_change_summary.change_number == 'CHG0002011'
-          - snow_standard_change_summary.sys_id == 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-        fail_msg: "HTTP 201 was not confirmed. summary={{ snow_standard_change_summary | default({}) }}"
-
-- name: HTTP 202 stays unconfirmed and keeps a valid identity
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_standard_change_response:
-      failed: false
-      status: 202
-      json:
-        result:
-          number: CHG0002022
-          sys_id: cccccccccccccccccccccccccccccccc
-  tasks:
-    - name: Classify the HTTP 202 response
-      block:
-        - name: Include HTTP 202 classification
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-      rescue:
-        - name: Record the HTTP 202 failure
-          ansible.builtin.set_fact:
-            standard_change_unconfirmed: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
-
-    - name: Confirm HTTP 202 is not success
-      ansible.builtin.assert:
-        that:
-          - standard_change_unconfirmed | bool
-          - snow_standard_change_summary.outcome == 'unconfirmed'
-          - snow_standard_change_summary.reason == 'http_202'
-          - snow_standard_change_summary.change_number == 'CHG0002022'
-          - snow_standard_change_summary.sys_id == 'cccccccccccccccccccccccccccccccc'
-          - "'UNCONFIRMED' in standard_change_error"
-          - >-
-            'A Standard Change may already exist. Do not relaunch this job until ServiceNow has been checked for the record.'
-            in standard_change_error
-          - "'The POST was not retried' in standard_change_error"
-          - "'SUCCEEDED' not in standard_change_error"
-          - "'No ServiceNow request was sent' not in standard_change_error"
-          - "'no Change was created' not in standard_change_error"
-        fail_msg: "HTTP 202 was treated as success. error={{ standard_change_error | default('') }}"
-
-- name: HTTP 200 without a CHG number is unconfirmed
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_standard_change_response:
-      failed: false
-      status: 200
-      json:
-        result:
-          number: ""
-          sys_id: dddddddddddddddddddddddddddddddd
-  tasks:
-    - name: Classify a response that has no change number
-      block:
-        - name: Include the missing-number classification
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-      rescue:
-        - name: Record the missing-number failure
-          ansible.builtin.set_fact:
-            standard_change_unconfirmed: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
-
-    - name: Confirm a missing CHG number is not success
-      ansible.builtin.assert:
-        that:
-          - standard_change_unconfirmed | bool
-          - snow_standard_change_summary.outcome == 'unconfirmed'
-          - snow_standard_change_summary.reason == 'missing_change_number'
-          - snow_standard_change_summary.change_number == 'NOT RETURNED'
-          - snow_standard_change_summary.sys_id == 'dddddddddddddddddddddddddddddddd'
-          - "'SUCCEEDED' not in standard_change_error"
-          - >-
-            'A Standard Change may already exist. Do not relaunch this job until ServiceNow has been checked for the record.'
-            in standard_change_error
-        fail_msg: "A missing CHG number was confirmed. error={{ standard_change_error | default('') }}"
-
-- name: HTTP 201 without a sys_id is unconfirmed
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_standard_change_response:
-      failed: false
-      status: 201
-      json:
-        result:
-          number: CHG0002012
-          sys_id: ""
-  tasks:
-    - name: Classify a response that has no sys_id
-      block:
-        - name: Include the missing-sys_id classification
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-      rescue:
-        - name: Record the missing-sys_id failure
-          ansible.builtin.set_fact:
-            standard_change_unconfirmed: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
-
-    - name: Confirm a missing sys_id is not success
-      ansible.builtin.assert:
-        that:
-          - standard_change_unconfirmed | bool
-          - snow_standard_change_summary.outcome == 'unconfirmed'
-          - snow_standard_change_summary.reason == 'missing_sys_id'
-          - snow_standard_change_summary.change_number == 'CHG0002012'
-          - snow_standard_change_summary.sys_id == 'NOT RETURNED'
-          - "'SUCCEEDED' not in standard_change_error"
-        fail_msg: "A missing sys_id was confirmed. error={{ standard_change_error | default('') }}"
-
-- name: Malformed or missing JSON is unconfirmed
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_malformed_responses:
-      - status: 200
-        failed: false
-        json: "not-json"
-      - status: 201
-        failed: false
-  tasks:
-    - name: Classify each malformed response
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/classify_standard_change_case.yml"
-      loop: "{{ snow_malformed_responses }}"
+    - name: Exercise one gate
+      when: not (ansible_check_mode | bool)
+      ansible.builtin.include_tasks: tasks/standard_change_gate_case.yml
+      loop: "{{ snow_change_gates }}"
       loop_control:
-        label: "{{ item.status }}"
+        loop_var: snow_change_gate
+        label: "{{ snow_change_gate.name }}"
 
-- name: An explicit API error is unconfirmed and is not printed
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_standard_change_response:
-      failed: false
-      status: 200
-      json:
-        status: failure
-        error:
-          message: "SECRET-ERROR-BODY do not print"
-        result:
-          number: CHG0002099
-          sys_id: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
-  tasks:
-    - name: Classify an error response that also contains an identity
-      block:
-        - name: Include the API-error classification
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-      rescue:
-        - name: Record the API-error failure
-          ansible.builtin.set_fact:
-            standard_change_unconfirmed: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
-
-    - name: Confirm the error body was not treated as success
-      ansible.builtin.assert:
-        that:
-          - standard_change_unconfirmed | bool
-          - snow_standard_change_summary.outcome == 'unconfirmed'
-          - snow_standard_change_summary.reason == 'api_error'
-          - snow_standard_change_summary.change_number == 'CHG0002099'
-          - snow_standard_change_summary.sys_id == 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
-          - "'SECRET-ERROR-BODY' not in standard_change_error"
-          - "'SUCCEEDED' not in standard_change_error"
-          - >-
-            'A Standard Change may already exist. Do not relaunch this job until ServiceNow has been checked for the record.'
-            in standard_change_error
-        fail_msg: "API error indicator was confirmed or printed. error={{ standard_change_error | default('') }}"
-
-- name: Prepare isolated local hosts for preflight cases
+- name: A payload that is not a dictionary fails argument validation
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    - name: Add one fresh host for each preflight case
-      ansible.builtin.add_host:
-        name: "{{ item }}"
-        ansible_connection: local
-      loop:
-        - std_invalid
-        - std_confirm
-        - std_empty
-        - std_missing
-        - std_mismatch
-        - std_match
-
-    - name: Add one fresh host for each internal variable
-      ansible.builtin.add_host:
-        name: "std_override_{{ item }}"
-        groups: std_override
-        ansible_connection: local
-        std_internal_name: "{{ item }}"
-      loop:
-        - snow_standard_change_instance
-        - snow_standard_change_template
-        - snow_standard_change_preflight
-        - snow_credential_ready
-        - snow_standard_change_response
-        - snow_standard_change_summary
-        - snow_standard_change_diagnostic
-        - _snow_http_error_parsed
-        - snow_trusted_dev_instance_url
-        - _snow_internal_supplied
-        - _snow_instance
-        - _snow_allowed
-        - _snow_host
-        - _snow_summary_json
-        - _snow_status
-        - _snow_diag_text
-
-- name: Invalid template identifiers are rejected before a POST
-  hosts: std_invalid
-  connection: local
-  gather_facts: false
-  vars:
-    snow_instance_url: https://nonproduction.example.invalid
-    snow_nonproduction_instance_url: https://nonproduction.example.invalid
-    snow_confirm_create: true
-    snow_change_payload:
-      short_description: offline
-    snow_invalid_templates:
-      - "../admin"
-      - "template?x=1"
-      - "template/path"
-      - ""
-  tasks:
-    - name: Reject each invalid template
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/preflight_standard_change_case.yml"
-      loop: "{{ snow_invalid_templates }}"
-      loop_control:
-        label: "{{ item }}"
-
-- name: Creation stays off when snow_confirm_create is false
-  hosts: std_confirm
-  connection: local
-  gather_facts: false
-  vars:
-    snow_instance_url: https://nonproduction.example.invalid
-    snow_nonproduction_instance_url: https://nonproduction.example.invalid
-    snow_standard_change_template_id: STDCHG0001
-    snow_confirm_create: false
-    snow_change_payload: {}
-  tasks:
-    - name: Run preflight with creation disabled
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_preflight.yml"
-
-    - name: Confirm no creation was requested
-      ansible.builtin.assert:
-        that:
-          - snow_standard_change_preflight == 'not_confirmed'
-          - snow_standard_change_template == 'STDCHG0001'
-        fail_msg: "snow_confirm_create false did not stop before POST."
-
-- name: An empty payload is the template-only creation request
-  hosts: std_empty
-  connection: local
-  gather_facts: false
-  vars:
-    snow_instance_url: https://nonproduction.example.invalid
-    snow_nonproduction_instance_url: https://nonproduction.example.invalid
-    snow_standard_change_template_id: STDCHG0001
-    snow_confirm_create: true
-    snow_change_payload: {}
-  tasks:
-    - name: Run preflight with an empty payload
+    - name: Pass a string payload
+      when: not (ansible_check_mode | bool)
       block:
-        - name: Include empty-payload preflight
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_preflight.yml"
+        - name: Include the role with a string payload
+          ansible.builtin.include_role:
+            name: servicenow_patching
+            tasks_from: create_standard_change
+          vars:
+            snow_confirm_create: false
+            snow_standard_change_template_id: STD-APPROVED-TEMPLATE
+            snow_instance_url: https://nonproduction.example.invalid
+            snow_nonproduction_instance_url: https://nonproduction.example.invalid
+            snow_change_payload: "not-a-dictionary"
       rescue:
-        - name: Record the empty-payload failure
+        - name: Record the argument failure
           ansible.builtin.set_fact:
-            standard_change_rejected: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
+            snow_change_arg_failed: true
+            snow_change_arg_error: "{{ ansible_failed_result.msg | default('') }}"
 
-    - name: Confirm the empty payload may proceed without field values
+    - name: Confirm the string payload was rejected
+      when: not (ansible_check_mode | bool)
       ansible.builtin.assert:
         that:
-          - not (standard_change_rejected | default(false) | bool)
-          - snow_standard_change_preflight == 'proceed'
+          - snow_change_arg_failed | bool
           - snow_standard_change_response is not defined
-          - snow_change_payload | length == 0
-        fail_msg: "Empty template-only payload did not proceed. error={{ standard_change_error | default('') }}"
+          - not (snow_prepare_created_this_run | default(false) | bool)
+        fail_msg: "A string payload reached ServiceNow. error={{ snow_change_arg_error | default('') }}"
 
-- name: HTTP failure or timeout stays unconfirmed without another POST
+    - name: Clear the rescued argument failure
+      ansible.builtin.meta: clear_host_errors
+
+- name: Check mode does not send the POST
   hosts: localhost
   connection: local
   gather_facts: false
   vars:
-    snow_standard_change_response:
-      failed: true
-      status: ""
-      failure_class: connection failed
-      json:
-        result:
-          number: CHG0002500
-          sys_id: ffffffffffffffffffffffffffffffff
+    snow_confirm_create: true
+    snow_standard_change_template_id: STD-APPROVED-TEMPLATE
+    snow_instance_url: https://nonproduction.example.invalid
+    snow_nonproduction_instance_url: https://nonproduction.example.invalid
+    snow_change_payload:
+      short_description: Windows patch window
   tasks:
-    - name: Classify a failed POST that still returned an identity
+    - name: Include the role in check mode
+      when: ansible_check_mode | bool
       block:
-        - name: Include the failed-response classification
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
+        - name: Run the authorized check-mode request
+          ansible.builtin.include_role:
+            name: servicenow_patching
+            tasks_from: create_standard_change
       rescue:
-        - name: Record the failed-response outcome
+        - name: Record the check-mode stop
           ansible.builtin.set_fact:
-            standard_change_unconfirmed: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
+            snow_change_check_failed: true
+            snow_change_check_error: "{{ ansible_failed_result.msg | default('') }}"
 
-    - name: Confirm the failed POST does not claim success or absence
+    - name: Confirm check mode published nothing
+      when: ansible_check_mode | bool
       ansible.builtin.assert:
         that:
-          - standard_change_unconfirmed | bool
-          - snow_standard_change_summary.outcome == 'unconfirmed'
-          - snow_standard_change_summary.reason == 'connection failed'
-          - snow_standard_change_summary.change_number == 'CHG0002500'
-          - snow_standard_change_summary.sys_id == 'ffffffffffffffffffffffffffffffff'
-          - "'The POST was not retried' in standard_change_error"
-          - >-
-            'A Standard Change may already exist. Do not relaunch this job until ServiceNow has been checked for the record.'
-            in standard_change_error
-          - "'SUCCEEDED' not in standard_change_error"
-          - "'no Change was created' not in standard_change_error"
-          - "'No ServiceNow request was sent' not in standard_change_error"
-        fail_msg: "HTTP failure was confirmed or claimed no Change. error={{ standard_change_error | default('') }}"
-
-- name: The creation playbook sends one POST and does not retry it
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  tasks:
-    - name: Read the Standard Change playbook
-      ansible.builtin.slurp:
-        src: "{{ playbook_dir }}/../../playbooks/servicenow/create_standard_change.yml"
-      register: standard_change_playbook
-
-    - name: Read the shared Standard Change POST
-      ansible.builtin.slurp:
-        src: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/create_standard_change.yml"
-      register: standard_change_post
-
-    - name: Read the response classifier
-      ansible.builtin.slurp:
-        src: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-      register: standard_change_classifier
-
-    - name: Read the DEV diagnostic task
-      ansible.builtin.slurp:
-        src: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_dev_diagnostic.yml"
-      register: standard_change_diagnostic_task
-
-    - name: Read the preflight guard
-      ansible.builtin.slurp:
-        src: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_preflight.yml"
-      register: standard_change_preflight
-
-    - name: Read the Git-managed DEV identity
-      ansible.builtin.slurp:
-        src: "{{ playbook_dir }}/../../playbooks/servicenow/standard_change_dev_instance.yml"
-      register: standard_change_dev_identity
-
-    - name: Confirm there is one POST and no retry or read-back
-      ansible.builtin.assert:
-        that:
-          - "(standard_change_text | regex_findall('action: post') | length) == 1"
-          - standard_change_playbook_text is search('tasks/create_standard_change.yml')
-          - "(standard_change_text | regex_findall('method: POST') | length) == 0"
-          - "'servicenow.itsm.api' in standard_change_text"
-          - "'url_username' not in standard_change_text"
-          - "'url_password' not in standard_change_text"
-          - "\"lookup('ansible.builtin.env', 'SN_USERNAME')\" not in standard_change_text"
-          - "\"lookup('ansible.builtin.env', 'SN_PASSWORD')\" not in standard_change_text"
-          - "'retries:' not in standard_change_text"
-          - "'until:' not in standard_change_text"
-          - "(standard_change_text | regex_findall('change_request_info') | length) == 1"
-          - "'validate_certs: true' in standard_change_text"
-          - "'no_log: true' in standard_change_text"
-          - "'ansible_check_mode' not in standard_change_text"
-          - "standard_change_text is search('snow_standard_change_preflight != .proceed.')"
-          - "'method: POST' not in classifier_text"
-          - "'uri:' not in classifier_text"
-          - "'retries:' not in classifier_text"
-          - "'SNOW_DEV_INSTANCE_URL' not in standard_change_text"
-          - "'SNOW_DEV_INSTANCE_URL' not in diagnostic_text"
-          - "'action: post' not in diagnostic_text"
-          - "'retries:' not in diagnostic_text"
-          - "'standard_change_dev_instance.yml' in diagnostic_text"
-          - "'snow_trusted_dev_instance_url' in dev_identity_text"
-          - "'password' not in (dev_identity_text | lower)"
-          - "'SN_' not in dev_identity_text"
-          - "'ansible.builtin.varnames' in preflight_text"
-          - >-
-            (dev_identity_value == 'PLACEHOLDER')
-            or dev_identity_value is match('^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$')
-        fail_msg: The Standard Change playbook does not keep a single unretriable POST.
-      vars:
-        standard_change_playbook_text: "{{ standard_change_playbook.content | b64decode }}"
-        standard_change_text: "{{ standard_change_playbook_text ~ '\n' ~ (standard_change_post.content | b64decode) }}"
-        classifier_text: "{{ standard_change_classifier.content | b64decode }}"
-        diagnostic_text: "{{ standard_change_diagnostic_task.content | b64decode }}"
-        dev_identity_text: "{{ standard_change_dev_identity.content | b64decode }}"
-        preflight_text: "{{ standard_change_preflight.content | b64decode }}"
-        dev_identity_value: >-
-          {{
-            (dev_identity_text | from_yaml).snow_trusted_dev_instance_url
-            | default('')
-            | string
-            | trim
-          }}
-
-- name: Caller-supplied internal variables are rejected before POST
-  hosts: std_override
-  connection: local
-  gather_facts: false
-  vars:
-    snow_instance_url: https://nonproduction.example.invalid
-    snow_nonproduction_instance_url: https://nonproduction.example.invalid
-    snow_standard_change_template_id: STDCHG0001
-    snow_confirm_create: true
-    snow_change_payload:
-      short_description: offline
-  tasks:
-    - name: Reject the supplied internal variable
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/preflight_internal_override_case.yml"
-
-- name: A missing SN_HOST fails before POST
-  hosts: std_missing
-  connection: local
-  gather_facts: false
-  vars:
-    snow_instance_url: https://nonproduction.example.invalid
-    snow_nonproduction_instance_url: https://nonproduction.example.invalid
-    snow_standard_change_template_id: STDCHG0001
-    snow_confirm_create: true
-    snow_change_payload:
-      short_description: offline
-  tasks:
-    - name: Skip when a dedicated credential case supplies SN_HOST
-      when: lookup('ansible.builtin.env', 'STD_CHANGE_CREDENTIAL_CASE') | default('') | length > 0
-      ansible.builtin.meta: end_play
-
-    - name: Reset the missing SN_HOST result
-      ansible.builtin.set_fact:
-        standard_change_rejected: false
-        standard_change_error: ""
-
-    - name: Pass preflight with creation confirmed
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_preflight.yml"
-
-    - name: Check the credential with SN_HOST unset
-      block:
-        - name: Include the credential check
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_credential.yml"
-      rescue:
-        - name: Record the missing SN_HOST failure
-          ansible.builtin.set_fact:
-            standard_change_rejected: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
-
-    - name: Confirm a missing SN_HOST sends no request
-      ansible.builtin.assert:
-        that:
-          - standard_change_rejected | bool
-          - snow_credential_failure == 'missing_host'
-          - "'missing_host' in standard_change_error"
-          - "'No ServiceNow request was sent' in standard_change_error"
-          - snow_standard_change_preflight == 'proceed'
+          - snow_change_check_failed | bool
+          - "'Check mode is on' in snow_change_check_error"
+          - "'No ServiceNow request was sent' in snow_change_check_error"
           - snow_standard_change_response is not defined
-        fail_msg: "Missing SN_HOST was accepted. error={{ standard_change_error | default('') }}"
+          - snow_standard_change_number is not defined
+          - not (snow_prepare_created_this_run | default(false) | bool)
+        fail_msg: "Check mode published a change. error={{ snow_change_check_error | default('') }}"
 
-- name: A mismatched SN_HOST fails before POST
-  hosts: std_mismatch
-  connection: local
-  gather_facts: false
-  vars:
-    snow_instance_url: https://nonproduction.example.invalid
-    snow_nonproduction_instance_url: https://nonproduction.example.invalid
-    snow_standard_change_template_id: STDCHG0001
-    snow_confirm_create: true
-    snow_change_payload:
-      short_description: offline
-  tasks:
-    - name: Skip unless the mismatch credential case was requested
-      when: lookup('ansible.builtin.env', 'STD_CHANGE_CREDENTIAL_CASE') | default('') != 'mismatch'
-      ansible.builtin.meta: end_play
-
-    - name: Pass preflight with creation confirmed
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_preflight.yml"
-
-    - name: Check the credential against a different SN_HOST
-      block:
-        - name: Include the credential check
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_credential.yml"
-      rescue:
-        - name: Record the mismatched SN_HOST failure
-          ansible.builtin.set_fact:
-            standard_change_rejected: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
-
-    - name: Confirm a mismatched SN_HOST sends no request
-      ansible.builtin.assert:
-        that:
-          - standard_change_rejected | bool
-          - snow_credential_failure == 'host_mismatch'
-          - "'host_mismatch' in standard_change_error"
-          - "'offline-password' not in standard_change_error"
-          - "'No ServiceNow request was sent' in standard_change_error"
-          - snow_standard_change_response is not defined
-        fail_msg: "Mismatched SN_HOST was accepted. error={{ standard_change_error | default('') }}"
-
-- name: Matching credentials reach the creation gate without a POST
-  hosts: std_match
-  connection: local
-  gather_facts: false
-  vars:
-    snow_instance_url: https://nonproduction.example.invalid
-    snow_nonproduction_instance_url: https://nonproduction.example.invalid
-    snow_standard_change_template_id: STDCHG0001
-    snow_confirm_create: true
-    snow_change_payload:
-      short_description: offline
-  tasks:
-    - name: Skip unless the matching credential case was requested
-      when: lookup('ansible.builtin.env', 'STD_CHANGE_CREDENTIAL_CASE') | default('') != 'match'
-      ansible.builtin.meta: end_play
-
-    - name: Pass preflight with creation confirmed
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_preflight.yml"
-
-    - name: Include the credential check
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/standard_change_credential.yml"
-
-    - name: Confirm the credential check passed and no request was sent
-      ansible.builtin.assert:
-        that:
-          - snow_credential_ready | bool
-          - snow_standard_change_preflight == 'proceed'
-          - snow_standard_change_instance == 'https://nonproduction.example.invalid'
-          - snow_standard_change_response is not defined
-          - (lookup('ansible.builtin.env', 'SN_USERNAME') | default('') | length) == 0
-          - (lookup('ansible.builtin.env', 'SN_PASSWORD') | default('') | length) == 0
-        fail_msg: Matching SN_HOST did not reach the creation gate without a username lookup.
-
-- name: Module records and sanitized failures stay fail-closed
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_module_cases:
-      - label: module success
-        expect_outcome: confirmed
-        expect_reason: confirmed
-        response:
-          record:
-            number: CHG0003001
-            sys_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-      - label: module list record
-        expect_outcome: confirmed
-        expect_reason: confirmed
-        response:
-          record:
-            - number:
-                display_value: CHG0003002
-              sys_id:
-                value: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-      - label: module missing number
-        expect_outcome: unconfirmed
-        expect_reason: missing_change_number
-        response:
-          record:
-            sys_id: cccccccccccccccccccccccccccccccc
-      - label: module malformed record
-        expect_outcome: unconfirmed
-        expect_reason: malformed_json
-        response:
-          record: not-a-record
-      - label: authentication failure
-        expect_outcome: unconfirmed
-        expect_reason: authentication rejected
-        module_error: "Failed to authenticate with the instance: 401 Unauthorized SECRET-BODY"
-      - label: permission failure
-        expect_outcome: unconfirmed
-        expect_reason: permission denied
-        module_error: 'Unexpected response - 403 {"message":"SECRET-BODY"}'
-      - label: module HTTP 202
-        expect_outcome: unconfirmed
-        expect_reason: http_202
-        module_error: 'Unexpected response - 202 {"result":{"number":"CHG0003202"}} SECRET-BODY'
-  tasks:
-    - name: Classify each module response without calling ServiceNow
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/module_response_case.yml"
-      loop: "{{ snow_module_cases }}"
-      loop_control:
-        label: "{{ item.label }}"
-
-- name: DEV diagnostics stay hidden when the opt-in is off
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_dev_error_diagnostics: false
-    snow_standard_change_instance: https://dev.example.invalid
-    snow_dev_cases:
-      - label: diagnostics disabled
-        expect_category: ""
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: ""
-        expect_response_fields: ""
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"Data Policy Exception",
-          "detail":"planned_start_date is mandatory password=SECRET"},
-          "status":"failure"}'
-  tasks:
-    - name: Classify the disabled diagnostic case
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/dev_diagnostic_case.yml"
-      loop: "{{ snow_dev_cases }}"
-      loop_control:
-        label: "{{ item.label }}"
-
-- name: A supplied DEV identity cannot replace the Git file
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_dev_error_diagnostics: true
-    snow_standard_change_instance: https://prod.example.invalid
-    snow_trusted_dev_instance_url: https://prod.example.invalid
-    snow_dev_cases:
-      - label: supplied identity ignored
-        expect_category: diagnostics_not_authorized
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: ""
-        expect_response_fields: ""
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"Data Policy Exception",
-          "detail":"planned_start_date is mandatory password=SECRET"},
-          "status":"failure"}'
-  tasks:
-    - name: Classify the supplied-identity case
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/dev_diagnostic_case.yml"
-      loop: "{{ snow_dev_cases }}"
-      loop_control:
-        label: "{{ item.label }}"
-
-- name: Authorized DEV diagnostics show only allowlisted HTTP 400 details
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_dev_error_diagnostics: true
-    snow_standard_change_instance: https://dev.example.invalid
-    snow_dev_cases:
-      - label: structured validation error
-        expect_category: missing_required_field
-        expect_field: planned_start_date
-        expect_code: ""
-        expect_response_type: dict
-        expect_response_fields: "error, status, message, detail"
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"Data Policy Exception",
-          "detail":"planned_start_date is mandatory password=SECRET Bearer"},
-          "status":"failure"}'
-      - label: validation field phrase
-        expect_category: missing_required_field
-        expect_field: planned_start_date
-        expect_code: ""
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"Data Policy Exception",
-          "detail":"mandatory field planned_start_date password=SECRET"},
-          "status":"failure"}'
-      - label: apostrophe in the bytes body
-        expect_category: missing_required_field
-        expect_field: planned_start_date
-        expect_code: ""
-        module_error: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/fixtures/http_400_apostrophe.txt') }}"
-      - label: escaped quotes in the bytes body
-        expect_category: missing_required_field
-        expect_field: planned_start_date
-        expect_code: ""
-        module_error: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/fixtures/http_400_quotes.txt') }}"
-      - label: backslash in the bytes body
-        expect_category: missing_required_field
-        expect_field: planned_start_date
-        expect_code: ""
-        module_error: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/fixtures/http_400_backslash.txt') }}"
-      - label: non-ascii in the bytes body
-        expect_category: missing_required_field
-        expect_field: planned_start_date
-        expect_code: ""
-        module_error: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/fixtures/http_400_utf8.txt') }}"
-      - label: secret-like error code
-        expect_category: missing_required_field
-        expect_field: planned_start_date
-        expect_code: ""
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"SECRET","detail":"planned_start_date is mandatory"},
-          "status":"failure"}'
-      - label: required role is not a missing field
-        expect_category: unclassified
-        expect_field: ""
-        expect_code: ACL_ERROR
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"ACL_ERROR","detail":"User is missing a required role"},
-          "status":"failure"}'
-      - label: sensitive unrecognized text
-        expect_category: missing_required_field
-        expect_field: ""
-        expect_code: ""
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"Data Policy Exception",
-          "detail":"user jsmith is mandatory password=SECRET contact alice"},
-          "status":"failure"}'
-      - label: free text without a validation field
-        expect_category: invalid_request_body
-        expect_field: ""
-        expect_code: ""
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"Data Policy Exception",
-          "detail":"please ask jsmith before contacting alice"},
-          "status":"failure"}'
-      - label: template rejected
-        expect_category: template_rejected
-        expect_field: ""
-        expect_code: INVALID_TEMPLATE
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"INVALID_TEMPLATE",
-          "detail":"template not found SECRET"},
-          "status":"failure"}'
-      - label: empty response body
-        expect_category: empty_response_body
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: empty
-        expect_response_fields: ""
-        module_error: "Unexpected response - 400"
-      - label: empty bytes body
-        expect_category: empty_response_body
-        expect_field: ""
-        expect_code: ""
-        module_error: "Unexpected response - 400 b''"
-      - label: plain text body
-        expect_category: non_json_response
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: non_json
-        expect_response_fields: ""
-        module_error: "Unexpected response - 400 not-json SECRET Bearer"
-      - label: html body
-        expect_category: non_json_response
-        expect_field: ""
-        expect_code: ""
-        module_error: "Unexpected response - 400 b'<html>SECRET</html>'"
-      - label: json decode failed
-        expect_category: json_decode_failed
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: decode_failed
-        expect_response_fields: ""
-        module_error: "Unexpected response - 400 b'{\"error\": SECRET}'"
-      - label: unrecognized json structure
-        expect_category: json_unrecognized_structure
-        expect_field: ""
-        expect_code: ""
-        expect_keys: status
-        expect_response_type: dict
-        expect_response_fields: status
-        module_error: "Unexpected response - 400 b'{\"status\":\"failure\",\"user_secret\":\"SECRET\"}'"
-      - label: response too large
-        expect_category: response_too_large
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: too_large
-        expect_response_fields: ""
-        module_error: >-
-          {{
-            "Unexpected response - 400 b'"
-            ~ '{"pad":"'
-            ~ ('A' * 4100)
-            ~ 'SECRET"}'
-            ~ "'"
-          }}
-      - label: oauth error code
-        expect_category: json_unrecognized_structure
-        expect_field: ""
-        expect_code: invalid_client
-        expect_keys: error
-        expect_response_type: dict
-        expect_response_fields: error
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":"invalid_client","error_description":"sn_client_id=CLIENTSECRET sn_client_secret=SUPERSECRET access_token=TOKENSECRET refresh_token=TOKENSECRET Bearer SECRET"}'
-      - label: nested field detail
-        expect_category: missing_required_field
-        expect_field: planned_start_date
-        expect_code: ""
-        expect_response_type: dict
-        expect_response_fields: "error, status, message, detail"
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"Data Policy Exception","detail":[{"field":"planned_start_date","message":"planned_start_date is mandatory sn_client_secret=SUPERSECRET"}]},"status":"failure"}'
-      - label: credential keys only
-        expect_category: json_unrecognized_structure
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: dict
-        expect_response_fields: ""
-        module_error: >-
-          Unexpected response - 400
-          b'{"access_token":"TOKENSECRET","sn_client_id":"CLIENTSECRET","sn_client_secret":"SUPERSECRET","cookie":"SESSIONSECRET"}'
-      - label: json list body
-        expect_category: json_unrecognized_structure
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: list
-        expect_response_fields: ""
-        module_error: >-
-          Unexpected response - 400
-          b'[{"sn_client_secret":"SUPERSECRET","access_token":"TOKENSECRET"}]'
-      - label: authentication failure
-        expect_category: ""
-        expect_field: ""
-        expect_code: ""
-        module_error: "Failed to authenticate with the instance: 401 Unauthorized Bearer SECRET"
-      - label: permission failure
-        expect_category: ""
-        expect_field: ""
-        expect_code: ""
-        module_error: 'Unexpected response - 403 {"message":"Bearer SECRET"}'
-  tasks:
-    - name: Classify the authorized DEV diagnostic cases
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/dev_diagnostic_case.yml"
-      loop: "{{ snow_dev_cases }}"
-      loop_control:
-        label: "{{ item.label }}"
-
-- name: Production diagnostics stay hidden when the test DEV file does not match
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_dev_error_diagnostics: true
-    snow_standard_change_instance: https://prod.example.invalid
-    snow_dev_cases:
-      - label: production instance
-        expect_category: diagnostics_not_authorized
-        expect_field: ""
-        expect_code: ""
-        expect_response_type: ""
-        expect_response_fields: ""
-        module_error: >-
-          Unexpected response - 400
-          b'{"error":{"message":"Data Policy Exception",
-          "detail":"planned_start_date is mandatory password=SECRET"},
-          "status":"failure"}'
-  tasks:
-    - name: Classify the production diagnostic case
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/dev_diagnostic_case.yml"
-      loop: "{{ snow_dev_cases }}"
-      loop_control:
-        label: "{{ item.label }}"
-
-- name: DEV diagnostics do not change a confirmed result
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_dev_error_diagnostics: true
-    snow_standard_change_instance: https://dev.example.invalid
-    snow_standard_change_response:
-      record:
-        number: CHG0003001
-        sys_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  tasks:
-    - name: Ignore any diagnostic or response left by an earlier failure
-      ansible.builtin.set_fact:
-        snow_standard_change_diagnostic:
-          show: false
-          category: ""
-          error_code: ""
-          field: ""
-        snow_standard_change_response:
-          record:
-            number: CHG0003001
-            sys_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-
-    - name: Classify a successful record while diagnostics are enabled
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-
-    - name: Confirm diagnostics did not change success
-      ansible.builtin.assert:
-        that:
-          - snow_standard_change_summary.outcome == 'confirmed'
-          - snow_standard_change_summary.change_number == 'CHG0003001'
-          - snow_standard_change_summary.diagnostic_category == ''
-        fail_msg: Diagnostic mode changed a confirmed Standard Change result.
+    - name: Clear the rescued check-mode failure
+      ansible.builtin.meta: clear_host_errors

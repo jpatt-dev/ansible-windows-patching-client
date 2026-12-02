@@ -1,0 +1,40 @@
+---
+- name: Clear the previous gate result
+  ansible.builtin.set_fact:
+    snow_change_gate_failed: false
+    snow_change_gate_error: ""
+    snow_prepare_created_this_run: false
+
+- name: Run one Standard Change gate
+  when: not (ansible_check_mode | bool)
+  block:
+    - name: Include the Standard Change role
+      ansible.builtin.include_role:
+        name: servicenow_patching
+        tasks_from: create_standard_change
+      vars:
+        snow_confirm_create: "{{ snow_change_gate.confirm }}"
+        snow_standard_change_template_id: "{{ snow_change_gate.template }}"
+        snow_instance_url: "{{ snow_change_gate.instance }}"
+        snow_nonproduction_instance_url: "{{ snow_change_gate.allowed }}"
+        snow_change_payload: "{{ snow_change_gate.payload }}"
+  rescue:
+    - name: Record the gate failure
+      ansible.builtin.set_fact:
+        snow_change_gate_failed: true
+        snow_change_gate_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Confirm the gate sent nothing
+  when: not (ansible_check_mode | bool)
+  ansible.builtin.assert:
+    that:
+      - snow_change_gate_failed | bool
+      - snow_change_gate.expect in snow_change_gate_error
+      - "'No ServiceNow request was sent' in snow_change_gate_error"
+      - snow_standard_change_response is not defined
+      - snow_standard_change_number is not defined
+      - not (snow_prepare_created_this_run | default(false) | bool)
+    fail_msg: "{{ snow_change_gate.name }} did not stop before POST. error={{ snow_change_gate_error | default('') }}"
+
+- name: Clear the rescued gate failure
+  ansible.builtin.meta: clear_host_errors

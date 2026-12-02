@@ -1,0 +1,26 @@
+---
+argument_specs:
+  main: &create_standard_change
+    short_description: Create one ServiceNow Standard Change
+    options:
+      snow_confirm_create:
+        description: Send the POST only when this is true.
+        type: bool
+        default: false
+      snow_standard_change_template_id:
+        description: Approved Standard Change template id. One path token.
+        type: str
+        required: true
+      snow_change_payload:
+        description: Fields sent as the POST data object. Use an empty object when the template supplies every field.
+        type: dict
+        default: {}
+      snow_instance_url:
+        description: HTTPS instance host, with no user, password, or path.
+        type: str
+        required: true
+      snow_nonproduction_instance_url:
+        description: Must exactly match snow_instance_url.
+        type: str
+        required: true
+  create_standard_change: *create_standard_change
