@@ -1,0 +1,32 @@
+---
+- name: Clear the previous failure result
+  ansible.builtin.set_fact:
+    snow_change_failure_failed: false
+    snow_change_failure_error: ""
+
+- name: Report one failed request
+  block:
+    - name: Include the failure report
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../roles/servicenow_patching/tasks/report_standard_change_failure.yml"
+      vars:
+        snow_standard_change_failure_message: "{{ snow_change_failure.message }}"
+  rescue:
+    - name: Record the failure report
+      ansible.builtin.set_fact:
+        snow_change_failure_failed: true
+        snow_change_failure_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Confirm the report stays sanitized
+  ansible.builtin.assert:
+    that:
+      - snow_change_failure_failed | bool
+      - snow_change_failure.expect in snow_change_failure_error
+      - "'A Change may already exist' in snow_change_failure_error"
+      - "'The POST was not retried' in snow_change_failure_error"
+      - "'SECRET-BODY' not in snow_change_failure_error"
+      - "'timed out' not in snow_change_failure_error"
+      - snow_standard_change_number is not defined
+    fail_msg: "{{ snow_change_failure.name }} leaked or skipped the warning. error={{ snow_change_failure_error | default('') }}"
+
+- name: Clear the rescued failure report
+  ansible.builtin.meta: clear_host_errors

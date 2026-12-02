@@ -170,9 +170,15 @@
   run_once: true
   block:
     - name: Instantiate the approved Standard Change template
-      ansible.builtin.include_tasks: create_standard_change.yml
-      vars:
-        snow_standard_change_from_preparation: true
+      ansible.builtin.include_role:
+        name: servicenow_patching
+        tasks_from: create_standard_change
+
+    - name: Record the Standard Change for preparation
+      ansible.builtin.set_fact:
+        snow_prepare_change_number: "{{ snow_standard_change_number }}"
+        snow_prepare_change_sys_id: "{{ snow_standard_change_sys_id }}"
+        snow_prepare_created_this_run: true
 
 - name: Display the change number before CI association
   when: not (snow_prepare_preview_only | bool)

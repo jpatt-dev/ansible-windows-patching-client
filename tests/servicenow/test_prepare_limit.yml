@@ -93,6 +93,9 @@
           - _prepare_link.when == 'not (snow_prepare_preview_only | bool)'
           - (_prepare_create.block[0]['ansible.builtin.include_role'].name | default('')) == 'servicenow_patching'
           - (_prepare_create.block[0]['ansible.builtin.include_role'].tasks_from | default('')) == 'create_standard_change'
+          - _prepare_create.block[1]['ansible.builtin.set_fact'].snow_prepare_change_number is search('snow_standard_change_number')
+          - _prepare_create.block[1]['ansible.builtin.set_fact'].snow_prepare_change_sys_id is search('snow_standard_change_sys_id')
+          - _prepare_create.block[1]['ansible.builtin.set_fact'].snow_prepare_created_this_run | bool
           - _prepare_read.block[0].vars.snow_operation == 'read'
           - _prepare_link.block[0].vars.snow_ci_sys_ids is search('snow_prepare_ci_map')
           - _prepare_link.block[0].vars.snow_change_sys_id is search('snow_prepare_change_sys_id')

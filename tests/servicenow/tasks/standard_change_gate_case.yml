@@ -3,7 +3,6 @@
   ansible.builtin.set_fact:
     snow_change_gate_failed: false
     snow_change_gate_error: ""
-    snow_prepare_created_this_run: false
 
 - name: Run one Standard Change gate
   when: not (ansible_check_mode | bool)
@@ -33,7 +32,7 @@
       - "'No ServiceNow request was sent' in snow_change_gate_error"
       - snow_standard_change_response is not defined
       - snow_standard_change_number is not defined
-      - not (snow_prepare_created_this_run | default(false) | bool)
+      - snow_standard_change_result is not defined
     fail_msg: "{{ snow_change_gate.name }} did not stop before POST. error={{ snow_change_gate_error | default('') }}"
 
 - name: Clear the rescued gate failure

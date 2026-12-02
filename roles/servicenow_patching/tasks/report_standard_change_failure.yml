@@ -1,0 +1,26 @@
+---
+- name: Classify the failed Standard Change request
+  ansible.builtin.set_fact:
+    snow_standard_change_error_category: "{{ _category }}"
+  no_log: true
+  vars:
+    _hidden: >-
+      {{
+        snow_standard_change_failure_message
+        if (snow_standard_change_failure_message is defined)
+        else (ansible_failed_result.msg | default(''))
+      }}
+    _matches: >-
+      {{
+        _hidden | regex_search('Unexpected response - ([0-9]{3})', '\1')
+        | default([], true)
+      }}
+    _status: "{{ _matches[0] if ((_matches | length) > 0) else '' }}"
+    _category: "{{ _status if (_status is match('^[0-9]{3}$')) else 'request_failed' }}"
+
+- name: Report the failed Standard Change request
+  ansible.builtin.fail:
+    msg: >-
+      The Standard Change request failed ({{ snow_standard_change_error_category }}).
+      A Change may already exist. Check ServiceNow before relaunching this job.
+      The POST was not retried. No change number was published.

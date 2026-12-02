@@ -7,11 +7,11 @@
 # Production runtime collections come from the Execution Environment
 # (execution-environments/windows-patch-ee/) — do not vendor collections/ into git.
 #
-# servicenow.itsm is used by roles/servicenow_patching_change,
-# roles/servicenow_incident, and playbooks/tests/. Full Patch calls
-# servicenow_patching_change only when an administrator enables the post-report
-# change update or report attachment. The published windows-patch-ee image does
-# not contain this collection until that image is rebuilt.
+# servicenow.itsm >=2.6.3 matches the username/password credential used by
+# the Standard Change role. OAuth client_credentials requires 2.10.0 or
+# later. Do not raise this pin until the client Execution Environment
+# version is known. The published windows-patch-ee image does not contain
+# this collection until that image is rebuilt.
 
 collections:
   - name: ansible.windows

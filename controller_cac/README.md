@@ -77,6 +77,16 @@ All templates: `ask_limit_on_launch: true`, `ask_variables_on_launch: false`,
 Protected variables must not be surveyed. See
 `controller_cac_protected_variables` in `vars/settings.yml`.
 
+Standard Change preparation does not have a Job Template in this CaC yet.
+When that template is added, keep `ask_variables_on_launch: false` and
+`ask_limit_on_launch: true`. Operator prompts are the Limit,
+`snow_prepare_preview_only`, `snow_prepare_allow_create`, and
+`snow_prepare_existing_change_number`. Keep `snow_instance_url`,
+`snow_nonproduction_instance_url`, `snow_standard_change_template_id`,
+`snow_confirm_create`, and `snow_change_payload` in administrator extra
+vars. Leave `snow_confirm_create` false until an administrator sets it
+true for one intended create.
+
 ## Bootstrap and SCM promotion
 
 1. Replace every `REPLACE_ME_*` value in `vars/settings.yml`.

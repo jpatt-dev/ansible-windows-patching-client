@@ -1,7 +1,7 @@
 ---
 # One Standard Change from an approved template.
 # Inventory: localhost. Credential: SN_HOST, SN_USERNAME, and SN_PASSWORD.
-# snow_confirm_create stays false until the POST is intended.
+# Required instance, template, and confirmation values come from extra vars.
 # snow_change_payload is sent as the request data. {} is valid when the
 # template supplies the fields.
 
@@ -9,12 +9,6 @@
   hosts: localhost
   connection: local
   gather_facts: false
-  vars:
-    snow_instance_url: ""
-    snow_nonproduction_instance_url: ""
-    snow_standard_change_template_id: ""
-    snow_change_payload: {}
-    snow_confirm_create: false
   tasks:
     - name: Create the Standard Change
       ansible.builtin.include_role:

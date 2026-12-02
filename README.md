@@ -251,8 +251,12 @@ result is not published and is not retried.
 Authentication is the existing AAP custom credential. `SN_HOST` must match
 `snow_instance_url`. `servicenow.itsm` reads `SN_USERNAME` and
 `SN_PASSWORD` from the module environment. The playbook does not pass
-those values. Check mode does not send the POST. The API task has no
-retries and `no_log: true`.
+those values and does not default the required instance or template
+variables. Check mode does not send the POST. The API task has no retries
+and `no_log: true`. A module failure reports an HTTP status, or
+`request_failed`, and says a Change may already exist. OAuth
+`client_credentials` needs `servicenow.itsm` 2.10.0 or later. This role
+does not use that grant, and the repository pin stays `>=2.6.3`.
 
 ```bash
 ansible-playbook --syntax-check playbooks/servicenow/create_standard_change.yml

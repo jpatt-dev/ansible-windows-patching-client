@@ -50,9 +50,6 @@
     snow_prepare_allow_create: false
     snow_prepare_preview_only: true
     snow_prepare_standard_change: true
-    snow_standard_change_template_id: ""
-    snow_instance_url: ""
-    snow_nonproduction_instance_url: ""
     snow_confirm_create: false
     snow_change_payload: {}
     snow_prepare_supported_waves:

@@ -119,7 +119,13 @@ after every affected CI is confirmed. It does not open a Normal Change. Setting
 change that already exists and do not create another one. An empty
 template id, a `snow_confirm_create` value that is not true, check mode,
 or an instance URL that does not match the nonproduction URL fails before
-the POST. A failed or unconfirmed POST is not retried.
+the POST. A failed POST reports an HTTP status, or `request_failed` when
+the status cannot be read, and says a Change may already exist. It is not
+retried. The playbook does not default the required instance URL or
+template id; empty strings would satisfy the role's required arguments.
+OAuth `client_credentials` requires `servicenow.itsm` 2.10.0 or later.
+The declared collection pin remains `>=2.6.3` because this path uses the
+username/password credential and the client runtime version is not known.
 
 The ServiceNow team still needs to provide:
 

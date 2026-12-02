@@ -1,0 +1,51 @@
+---
+- name: Clear the previous record result
+  ansible.builtin.set_fact:
+    snow_change_record_failed: false
+    snow_change_record_error: ""
+
+- name: Validate one rejected record
+  when: not (snow_change_record.ok | bool)
+  block:
+    - name: Include response validation
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../roles/servicenow_patching/tasks/publish_standard_change.yml"
+      vars:
+        snow_standard_change_response:
+          record: "{{ snow_change_record.record }}"
+  rescue:
+    - name: Record the rejected identity
+      ansible.builtin.set_fact:
+        snow_change_record_failed: true
+        snow_change_record_error: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Validate one accepted record
+  when: snow_change_record.ok | bool
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/../../roles/servicenow_patching/tasks/publish_standard_change.yml"
+  vars:
+    snow_standard_change_response:
+      record: "{{ snow_change_record.record }}"
+
+- name: Confirm a rejected record publishes nothing
+  when: not (snow_change_record.ok | bool)
+  ansible.builtin.assert:
+    that:
+      - snow_change_record_failed | bool
+      - "'No change number was published' in snow_change_record_error"
+      - snow_standard_change_number is not defined
+      - snow_prepare_change_number is not defined
+    fail_msg: "{{ snow_change_record.name }} published a change. error={{ snow_change_record_error | default('') }}"
+
+- name: Confirm an accepted record publishes its identity
+  when: snow_change_record.ok | bool
+  ansible.builtin.assert:
+    that:
+      - not (snow_change_record_failed | bool)
+      - snow_standard_change_number == snow_change_record.expect_number
+      - snow_standard_change_sys_id == snow_change_record.expect_sys_id
+      - snow_standard_change_result.success | bool
+      - snow_standard_change_result.number == snow_change_record.expect_number
+      - snow_prepare_change_number is not defined
+    fail_msg: "{{ snow_change_record.name }} did not publish the returned identity."
+
+- name: Clear the rescued record failure
+  ansible.builtin.meta: clear_host_errors

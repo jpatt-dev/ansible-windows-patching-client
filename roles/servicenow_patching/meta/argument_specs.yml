@@ -1,6 +1,6 @@
 ---
 argument_specs:
-  main: &create_standard_change
+  create_standard_change:
     short_description: Create one ServiceNow Standard Change
     options:
       snow_confirm_create:
@@ -23,4 +23,3 @@ argument_specs:
         description: Must exactly match snow_instance_url.
         type: str
         required: true
-  create_standard_change: *create_standard_change

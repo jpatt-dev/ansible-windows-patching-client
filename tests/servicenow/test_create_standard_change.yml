@@ -76,7 +76,7 @@
             name: servicenow_patching
             tasks_from: create_standard_change
           vars:
-            snow_confirm_create: false
+            snow_confirm_create: true
             snow_standard_change_template_id: STD-APPROVED-TEMPLATE
             snow_instance_url: https://nonproduction.example.invalid
             snow_nonproduction_instance_url: https://nonproduction.example.invalid
@@ -92,9 +92,13 @@
       ansible.builtin.assert:
         that:
           - snow_change_arg_failed | bool
+          - "'Validation of arguments failed' in snow_change_arg_error"
+          - "'snow_change_payload' in snow_change_arg_error"
+          - "'No ServiceNow request was sent' not in snow_change_arg_error"
           - snow_standard_change_response is not defined
-          - not (snow_prepare_created_this_run | default(false) | bool)
-        fail_msg: "A string payload reached ServiceNow. error={{ snow_change_arg_error | default('') }}"
+          - snow_standard_change_number is not defined
+          - snow_standard_change_result is not defined
+        fail_msg: "Argument validation did not reject the string payload. error={{ snow_change_arg_error | default('') }}"
 
     - name: Clear the rescued argument failure
       ansible.builtin.meta: clear_host_errors
@@ -133,8 +137,66 @@
           - "'No ServiceNow request was sent' in snow_change_check_error"
           - snow_standard_change_response is not defined
           - snow_standard_change_number is not defined
-          - not (snow_prepare_created_this_run | default(false) | bool)
+          - snow_standard_change_result is not defined
         fail_msg: "Check mode published a change. error={{ snow_change_check_error | default('') }}"
 
     - name: Clear the rescued check-mode failure
       ansible.builtin.meta: clear_host_errors
+
+- name: A failed POST reports only a status or a fixed category
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    snow_change_failures:
+      - name: http status
+        message: 'Unexpected response - 400 {"message":"SECRET-BODY"}'
+        expect: "400"
+      - name: no status
+        message: The connection to the instance timed out
+        expect: request_failed
+  tasks:
+    - name: Classify one failed request
+      ansible.builtin.include_tasks: tasks/standard_change_failure_case.yml
+      loop: "{{ snow_change_failures }}"
+      loop_control:
+        loop_var: snow_change_failure
+        label: "{{ snow_change_failure.name }}"
+
+- name: Response validation accepts a change identity and rejects the rest
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    snow_change_records:
+      - name: missing record
+        record: null
+        ok: false
+      - name: bad identity
+        record:
+          number: not-a-change
+          sys_id: not-a-sys-id
+        ok: false
+      - name: string fields
+        record:
+          number: CHG0001001
+          sys_id: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        expect_number: CHG0001001
+        expect_sys_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        ok: true
+      - name: value and display value
+        record:
+          number:
+            value: CHG0001002
+          sys_id:
+            display_value: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+        expect_number: CHG0001002
+        expect_sys_id: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        ok: true
+  tasks:
+    - name: Validate one synthetic record
+      ansible.builtin.include_tasks: tasks/standard_change_record_case.yml
+      loop: "{{ snow_change_records }}"
+      loop_control:
+        loop_var: snow_change_record
+        label: "{{ snow_change_record.name }}"

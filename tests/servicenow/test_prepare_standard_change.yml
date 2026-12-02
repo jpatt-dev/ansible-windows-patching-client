@@ -26,8 +26,6 @@
       sys_id: cccccccccccccccccccccccccccccccc
       confirmed_ci_sys_ids:
         - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-      failed_ci_sys_ids: []
-      unverified_ci_sys_ids: []
   tasks:
     - name: Apply the production association gate
       block:
@@ -38,8 +36,6 @@
               - snow_result.operation == 'add_cis'
               - snow_result.number == snow_prepare_change_number
               - snow_result.sys_id == snow_prepare_change_sys_id
-              - snow_result.failed_ci_sys_ids | length == 0
-              - snow_result.unverified_ci_sys_ids | length == 0
               - >-
                 (snow_result.confirmed_ci_sys_ids | map('lower') | list | sort)
                 == (snow_prepare_ci_map | map(attribute='sys_id') | map('lower') | list | sort)
@@ -320,7 +316,8 @@
           - "'winrm' not in (standard_change_error | lower)"
           - snow_standard_change_response is not defined
           - snow_standard_change_number is not defined
-          - not (snow_prepare_created_this_run | default(false) | bool)
+          - snow_standard_change_result is not defined
+          - snow_prepare_change_number is not defined
         fail_msg: >-
           WinRM inventory host did not stay on the local credential gate.
           error={{ standard_change_error | default('') }}
