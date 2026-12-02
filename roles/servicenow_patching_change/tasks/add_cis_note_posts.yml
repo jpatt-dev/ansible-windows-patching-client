@@ -1,0 +1,53 @@
+---
+- name: Classify task_ci create results
+  ansible.builtin.set_fact:
+    snow_ci_posted: "{{ snow_ci_posts.posted }}"
+    snow_ci_failed: "{{ snow_ci_posts.failed }}"
+    snow_ci_unverified: "{{ snow_ci_posts.unverified }}"
+    snow_ci_systemic: "{{ snow_ci_posts.systemic | bool }}"
+    snow_ci_failure_class: "{{ snow_ci_posts.failure_class }}"
+  vars:
+    snow_ci_posts: "{{ snow_ci_posts_template }}"
+    snow_ci_posts_template: |
+      {% set ns = namespace(
+           posted=snow_ci_posted | default([]),
+           failed=snow_ci_failed | default([]),
+           unverified=snow_ci_unverified | default([]),
+           systemic=snow_ci_systemic | default(false) | bool,
+           failure=snow_ci_failure_class | default('')) %}
+      {% for item in snow_task_ci_creates.results | default([]) %}
+      {% if item is not skipped %}
+      {% set msg = item.msg | default('') | string %}
+      {% set sid = item.snow_ci_sys_id | default('') | string | lower %}
+      {% if not (item.failed | default(false) | bool) %}
+      {% set ns.posted = ns.posted + [sid] %}
+      {% elif 'Failed to authenticate' in msg or 'Unexpected response - 401' in msg %}
+      {% set ns.systemic = true %}
+      {% set ns.failure = 'authentication' %}
+      {% set ns.unverified = ns.unverified + [sid] %}
+      {% elif 'Unexpected response - 403' in msg %}
+      {% set ns.systemic = true %}
+      {% set ns.failure = 'permission' %}
+      {% set ns.unverified = ns.unverified + [sid] %}
+      {% elif 'timed out' in (msg | lower) or 'certificate' in (msg | lower)
+         or 'name or service not known' in (msg | lower) or 'connection refused' in (msg | lower) %}
+      {% set ns.systemic = true %}
+      {% set ns.failure = 'connectivity' %}
+      {% set ns.unverified = ns.unverified + [sid] %}
+      {% else %}
+      {% set ns.failed = ns.failed + [sid] %}
+      {% if ns.failure == '' %}
+      {% set ns.failure = 'partial' %}
+      {% endif %}
+      {% endif %}
+      {% endif %}
+      {% endfor %}
+      {{
+        {
+          'posted': ns.posted | unique | list,
+          'failed': ns.failed | unique | list,
+          'unverified': ns.unverified | unique | list,
+          'systemic': ns.systemic,
+          'failure_class': ns.failure
+        }
+      }}

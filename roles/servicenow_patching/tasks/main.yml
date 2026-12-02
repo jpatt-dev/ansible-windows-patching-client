@@ -1,0 +1,3 @@
+---
+- name: Create one Standard Change
+  ansible.builtin.import_tasks: create_standard_change.yml

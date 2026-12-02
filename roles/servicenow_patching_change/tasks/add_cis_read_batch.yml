@@ -1,0 +1,23 @@
+---
+- name: Query one CMDB or task_ci batch
+  servicenow.itsm.api_info:
+    instance:
+      host: "{{ lookup('ansible.builtin.env', 'SN_HOST') }}"
+      validate_certs: true
+    resource: "{{ 'cmdb_ci' if snow_ci_query_kind == 'cmdb' else 'task_ci' }}"
+    sysparm_query: "{{ snow_ci_query }}"
+    columns: "{{ ['sys_id'] if snow_ci_query_kind == 'cmdb' else ['sys_id', 'task', 'ci_item'] }}"
+    exclude_reference_link: true
+  vars:
+    snow_ci_query: >-
+      {{
+        'sys_idIN' ~ (snow_ci_batch | join(','))
+        if snow_ci_query_kind == 'cmdb'
+        else 'task=' ~ snow_change_sys_id_resolved ~ '^ci_itemIN' ~ (snow_ci_batch | join(','))
+      }}
+  register: snow_ci_query_result
+  failed_when: false
+  no_log: true
+
+- name: Record the batch without using a failed lookup as proof
+  ansible.builtin.include_tasks: add_cis_note_query.yml

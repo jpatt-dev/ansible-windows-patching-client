@@ -1,61 +1,28 @@
 ---
-# Standalone proof of concept. One POST to the Standard Change API.
-# playbooks/servicenow/tasks/create_standard_change.yml is that POST.
-# prepare_patch_change.yml includes the same file. This playbook is not
-# part of Full Patch or Precheck.
-#
-# Confirmed endpoint:
-#   POST /api/sn_chg_rest/change/standard/{snow_standard_change_template_id}
-# The template id is one path token. It is not assumed to be a producer
-# version sys_id. The ServiceNow team confirmed that the template fills the
-# Change fields, so this playbook does not send them. servicenow.itsm.api
-# defaults data to {} when the argument is omitted, and the POST task omits it.
-#
-# Authentication matches the working Incident Import Set path.
-# servicenow.itsm 2.6.3 reads SN_USERNAME and SN_PASSWORD from the module
-# environment. This playbook does not pass those lookups to the task.
-# SN_HOST must be visible and must match the validated instance. The POST
-# host is that validated instance, not an unbound credential URL.
-#
-# servicenow.itsm.api action post returns record, which is the JSON result
-# member, only after HTTP 200 or 201. It does not return the HTTP status.
-# HTTP 202 raises an error and stays unconfirmed. A module success still
-# requires a number matching ^CHG[0-9]+$ and a 32-character hexadecimal
-# sys_id. This playbook does not send a second request and does not claim
-# that no Change was created. In check mode the collection would return the
-# request payload as record, so this play ends before the module.
-#
-# Read-back is not implemented. servicenow.itsm.change_request_info can
-# later query by number or sys_id, but only after the client confirms which
-# returned field proves the record is a Standard Change. No read is sent
-# until that contract exists. This playbook performs no other ServiceNow write.
-#
-# AAP job template:
-#   Playbook: playbooks/servicenow/create_standard_change.yml
-#   Inventory: localhost. Do not limit this job to a Windows wave.
-#   Credential: the custom credential that injects SN_HOST, SN_USERNAME,
-#               and SN_PASSWORD.
-#   Extra vars: snow_instance_url must exactly match
-#               snow_nonproduction_instance_url. snow_confirm_create
-#               stays false until the nonproduction test is intended.
-#               snow_dev_error_diagnostics may be true on the DEV job.
-#               The approved DEV URL is
-#               playbooks/servicenow/standard_change_dev_instance.yml.
-#               Do not set snow_trusted_dev_instance_url in the job.
+# One Standard Change from an approved template.
+# Inventory: localhost. Credential: SN_HOST, SN_USERNAME, and SN_PASSWORD.
+# snow_confirm_create stays false until the POST is intended.
+# snow_change_payload is sent as the request data. {} is valid when the
+# template supplies the fields.
 
-- name: Create one ServiceNow Standard Change from an approved template
+- name: Create one ServiceNow Standard Change
   hosts: localhost
   connection: local
   gather_facts: false
-
   vars:
     snow_instance_url: ""
     snow_nonproduction_instance_url: ""
     snow_standard_change_template_id: ""
     snow_change_payload: {}
     snow_confirm_create: false
-    snow_dev_error_diagnostics: false
-
   tasks:
-    - name: Create one Standard Change from the approved template
-      ansible.builtin.include_tasks: tasks/create_standard_change.yml
+    - name: Create the Standard Change
+      ansible.builtin.include_role:
+        name: servicenow_patching
+        tasks_from: create_standard_change
+
+    - name: Show the confirmed change
+      ansible.builtin.debug:
+        msg:
+          change_number: "{{ snow_standard_change_number }}"
+          sys_id: "{{ snow_standard_change_sys_id }}"

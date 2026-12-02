@@ -170,9 +170,9 @@
   run_once: true
   block:
     - name: Instantiate the approved Standard Change template
-      ansible.builtin.include_tasks: create_standard_change.yml
-      vars:
-        snow_standard_change_from_preparation: true
+      ansible.builtin.include_role:
+        name: servicenow_patching
+        tasks_from: create_standard_change
 
 - name: Display the change number before CI association
   when: not (snow_prepare_preview_only | bool)
@@ -203,6 +203,8 @@
           - snow_result.operation == 'add_cis'
           - snow_result.number == snow_prepare_change_number
           - snow_result.sys_id == snow_prepare_change_sys_id
+          - snow_result.failed_ci_sys_ids | length == 0
+          - snow_result.unverified_ci_sys_ids | length == 0
           - >-
             (snow_result.confirmed_ci_sys_ids | map('lower') | list | sort)
             == (snow_prepare_ci_map | map(attribute='sys_id') | map('lower') | list | sort)
@@ -225,6 +227,8 @@
           confirmed_ci_sys_ids: "{{ snow_result.confirmed_ci_sys_ids }}"
           linked_ci_sys_ids: "{{ snow_result.linked_ci_sys_ids }}"
           existing_ci_sys_ids: "{{ snow_result.existing_ci_sys_ids }}"
+          failed_ci_sys_ids: "{{ snow_result.failed_ci_sys_ids }}"
+          unverified_ci_sys_ids: "{{ snow_result.unverified_ci_sys_ids }}"
   rescue:
     - name: Show the change that still needs CI association
       ansible.builtin.debug:
@@ -233,6 +237,12 @@
           change_sys_id: "{{ snow_prepare_change_sys_id }}"
           created_this_run: "{{ snow_prepare_created_this_run | bool }}"
           ci_association: incomplete
+          confirmed: "{{ snow_result.confirmed_ci_sys_ids | default([]) | length }}"
+          existing: "{{ snow_result.existing_ci_sys_ids | default([]) | length }}"
+          linked: "{{ snow_result.linked_ci_sys_ids | default([]) | length }}"
+          failed: "{{ snow_result.failed_ci_sys_ids | default([]) | length }}"
+          unverified: "{{ snow_result.unverified_ci_sys_ids | default([]) | length }}"
+          failure_class: "{{ snow_result.failure_class | default('') }}"
 
     - name: Fail without creating another change
       ansible.builtin.fail:
@@ -244,6 +254,5 @@
           Resume with the same AAP Limit, snow_prepare_preview_only=false, and
           snow_prepare_existing_change_number={{ snow_prepare_change_number }}.
           Do not enable snow_prepare_allow_create for that resume.
-          The role does not treat a task_ci POST as proof. Inspect the
-          cmdb_ci read and the task_ci confirmation read. Set
-          snow_task_ci_diagnostics=true for row counts and field types.
+          Unconfirmed CIs are not approved for patching.
+          {{ snow_result.message | default('The association result was not recorded.') }}

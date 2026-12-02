@@ -1,0 +1,103 @@
+---
+- name: Classify one CI query without treating a failed read as absence
+  ansible.builtin.set_fact:
+    snow_ci_cmdb_found: "{{ snow_ci_note.cmdb_found }}"
+    snow_ci_existing: "{{ snow_ci_note.existing }}"
+    snow_ci_confirmed: "{{ snow_ci_note.confirmed }}"
+    snow_ci_unverified: "{{ snow_ci_note.unverified }}"
+    snow_ci_systemic: "{{ snow_ci_note.systemic | bool }}"
+    snow_ci_failure_class: "{{ snow_ci_note.failure_class }}"
+  vars:
+    snow_ci_note: "{{ snow_ci_note_template }}"
+    snow_ci_note_template: |
+      {% set kind = snow_ci_query_kind %}
+      {% set batch = snow_ci_batch | map('lower') | list %}
+      {% set result = snow_ci_query_result | default({}) %}
+      {% set msg = result.msg | default('') | string %}
+      {% set page = snow_ci_result_page_size | default(1000) | int %}
+      {% set ns = namespace(
+           found=snow_ci_cmdb_found | default([]),
+           existing=snow_ci_existing | default([]),
+           confirmed=snow_ci_confirmed | default([]),
+           unverified=snow_ci_unverified | default([]),
+           systemic=snow_ci_systemic | default(false) | bool,
+           failure=snow_ci_failure_class | default(''),
+           hits=[],
+           rows=[],
+           complete=true) %}
+      {% if result.failed | default(false) | bool %}
+      {% if 'Failed to authenticate' in msg or 'Unexpected response - 401' in msg %}
+      {% set ns.failure = 'authentication' %}
+      {% set ns.systemic = true %}
+      {% elif 'Unexpected response - 403' in msg %}
+      {% set ns.failure = 'permission' %}
+      {% set ns.systemic = true %}
+      {% elif 'timed out' in (msg | lower) or 'certificate' in (msg | lower)
+         or 'name or service not known' in (msg | lower) or 'connection refused' in (msg | lower) %}
+      {% set ns.failure = 'connectivity' %}
+      {% set ns.systemic = true %}
+      {% elif ns.failure == '' %}
+      {% set ns.failure = 'api' %}
+      {% endif %}
+      {% set ns.unverified = (ns.unverified + batch) | unique | list %}
+      {% set ns.complete = false %}
+      {% elif 'record' in result %}
+      {% set ns.rows = [result.record] if result.record is mapping else result.record %}
+      {% elif 'records' in result %}
+      {% set ns.rows = [result.records] if result.records is mapping else result.records %}
+      {% else %}
+      {% set ns.complete = false %}
+      {% set ns.unverified = (ns.unverified + batch) | unique | list %}
+      {% if ns.failure == '' %}
+      {% set ns.failure = 'api' %}
+      {% endif %}
+      {% endif %}
+      {% if ns.complete | bool %}
+      {% if ns.rows is sequence and ns.rows is not string %}
+      {% for row in ns.rows %}
+      {% if row is mapping %}
+      {% set value = row.sys_id if kind == 'cmdb' else row.ci_item | default('') %}
+      {% if value is mapping %}
+      {% set value = value.value | default(value.sys_id | default('')) %}
+      {% endif %}
+      {% set task_value = row.task | default('') %}
+      {% if task_value is mapping %}
+      {% set task_value = task_value.value | default(task_value.sys_id | default('')) %}
+      {% endif %}
+      {% set ident = value | string | lower %}
+      {% set task_ok = kind == 'cmdb' or (task_value | string | lower) == (snow_change_sys_id_resolved | default('') | lower) %}
+      {% if task_ok and ident in batch and ident not in ns.hits %}
+      {% set ns.hits = ns.hits + [ident] %}
+      {% endif %}
+      {% endif %}
+      {% endfor %}
+      {% if ns.rows | length >= page %}
+      {% set ns.unverified = (ns.unverified + (batch | difference(ns.hits))) | unique | list %}
+      {% if ns.failure == '' %}
+      {% set ns.failure = 'api' %}
+      {% endif %}
+      {% endif %}
+      {% else %}
+      {% set ns.unverified = (ns.unverified + batch) | unique | list %}
+      {% if ns.failure == '' %}
+      {% set ns.failure = 'api' %}
+      {% endif %}
+      {% endif %}
+      {% endif %}
+      {% if kind == 'cmdb' %}
+      {% set ns.found = (ns.found + ns.hits) | unique | list %}
+      {% elif kind == 'existing' %}
+      {% set ns.existing = (ns.existing + ns.hits) | unique | list %}
+      {% else %}
+      {% set ns.confirmed = (ns.confirmed + ns.hits) | unique | list %}
+      {% endif %}
+      {{
+        {
+          'cmdb_found': ns.found,
+          'existing': ns.existing,
+          'confirmed': ns.confirmed,
+          'unverified': ns.unverified,
+          'systemic': ns.systemic,
+          'failure_class': ns.failure
+        }
+      }}

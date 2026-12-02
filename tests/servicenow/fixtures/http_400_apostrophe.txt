@@ -1,1 +1,0 @@
-Unexpected response - 400 b'{"error":{"message":"it\'s bad","detail":"planned_start_date is mandatory"}}'

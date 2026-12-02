@@ -1,0 +1,344 @@
+---
+- name: Keep the batched CI queries inside servicenow.itsm 2.6.3 parameters
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read the association tasks
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ playbook_dir }}/../../roles/servicenow_patching_change/tasks/add_cis.yml"
+        - "{{ playbook_dir }}/../../roles/servicenow_patching_change/tasks/add_cis_read_batch.yml"
+        - "{{ playbook_dir }}/../../roles/servicenow_patching_change/tasks/main.yml"
+      register: snow_ci_task_sources
+
+    - name: Confirm batched reads, one create, localhost, and no_log
+      ansible.builtin.assert:
+        that:
+          - "(_read | regex_findall('sysparm_limit') | length) == 0"
+          - "(_read | regex_findall('sysparm_offset') | length) == 0"
+          - "(_batch is search('sys_idIN'))"
+          - "(_batch is search('ci_itemIN'))"
+          - "(_batch is search('exclude_reference_link: true'))"
+          - "(_batch is search('no_log: true'))"
+          - "(_add | regex_findall('action: post') | length) == 1"
+          - "(_add is search('no_log: true'))"
+          - "(_main is search('delegate_to: localhost'))"
+          - "(_main is search('ansible_connection: local'))"
+        fail_msg: CI association no longer matches the servicenow.itsm 2.6.3 query parameters.
+      vars:
+        _add: "{{ snow_ci_task_sources.results[0].content | b64decode }}"
+        _batch: "{{ snow_ci_task_sources.results[1].content | b64decode }}"
+        _read: "{{ _add ~ _batch }}"
+        _main: "{{ snow_ci_task_sources.results[2].content | b64decode }}"
+
+- name: Split CI sys_ids into bounded batches
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    snow_ci_batch_size: 50
+    snow_ci_sys_ids_normalized: "{{ ['aa'] * 0 }}"
+  tasks:
+    - name: Build 120 synthetic sys_ids
+      ansible.builtin.set_fact:
+        snow_ci_sys_ids_normalized: "{{ range(120) | map('string') | list }}"
+
+    - name: Plan the default batches
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_plan.yml
+
+    - name: Confirm three batches of at most 50
+      ansible.builtin.assert:
+        that:
+          - snow_ci_batches | length == 3
+          - snow_ci_batches[0] | length == 50
+          - snow_ci_batches[1] | length == 50
+          - snow_ci_batches[2] | length == 20
+          - (snow_ci_batches | flatten | length) == 120
+        fail_msg: CI batching did not keep the default size of 50.
+
+- name: Reject a zero CI batch size before any query
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    snow_ci_batch_size: 0
+    snow_ci_sys_ids_normalized:
+      - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  tasks:
+    - name: Plan an invalid batch size
+      block:
+        - name: Include the batch planner
+          ansible.builtin.include_role:
+            name: servicenow_patching_change
+            tasks_from: add_cis_plan.yml
+      rescue:
+        - name: Record the batch-size failure
+          ansible.builtin.set_fact:
+            snow_ci_batch_rejected: true
+            snow_ci_batch_error: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Confirm the invalid size fails closed
+      ansible.builtin.assert:
+        that:
+          - snow_ci_batch_rejected | bool
+          - "'snow_ci_batch_size' in snow_ci_batch_error"
+        fail_msg: A zero CI batch size was accepted.
+
+    - name: Clear the rescued batch-size failure
+      ansible.builtin.meta: clear_host_errors
+
+- name: Classify CI query and create results without ServiceNow
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    snow_change_sys_id_resolved: cccccccccccccccccccccccccccccccc
+    snow_ci_result_page_size: 2
+  tasks:
+    - name: Reset association counters
+      ansible.builtin.set_fact:
+        snow_ci_cmdb_found: []
+        snow_ci_existing: []
+        snow_ci_confirmed: []
+        snow_ci_failed: []
+        snow_ci_unverified: []
+        snow_ci_posted: []
+        snow_ci_systemic: false
+        snow_ci_failure_class: ""
+
+    - name: A failed CMDB read does not prove the CI is missing
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_note_query.yml
+      vars:
+        snow_ci_query_kind: cmdb
+        snow_ci_batch:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        snow_ci_query_result:
+          failed: true
+          msg: "Unexpected response - 500 {\"error\":\"INSTANCE DETAIL\"}"
+
+    - name: Confirm the failed read stays unverified
+      ansible.builtin.assert:
+        that:
+          - snow_ci_systemic | bool == false
+          - snow_ci_failure_class == 'api'
+          - snow_ci_cmdb_found | length == 0
+          - snow_ci_unverified | length == 2
+          - "'INSTANCE DETAIL' not in snow_ci_failure_class"
+        fail_msg: A failed CMDB lookup was treated as a missing CI.
+
+    - name: Authentication stops the association
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_note_query.yml
+      vars:
+        snow_ci_query_kind: cmdb
+        snow_ci_batch:
+          - dddddddddddddddddddddddddddddddd
+        snow_ci_query_result:
+          failed: true
+          msg: "Failed to authenticate with the instance: 401"
+
+    - name: Confirm authentication is systemic
+      ansible.builtin.assert:
+        that:
+          - snow_ci_systemic | bool
+          - snow_ci_failure_class == 'authentication'
+          - "'dddddddddddddddddddddddddddddddd' in snow_ci_unverified"
+          - snow_ci_cmdb_found | length == 0
+        fail_msg: An authentication failure was recorded as an individual CI miss.
+
+    - name: Reset counters after the systemic classification
+      ansible.builtin.set_fact:
+        snow_ci_cmdb_found: []
+        snow_ci_existing: []
+        snow_ci_confirmed: []
+        snow_ci_unverified: []
+        snow_ci_systemic: false
+        snow_ci_failure_class: ""
+
+    - name: A complete CMDB page reports only the returned sys_ids
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_note_query.yml
+      vars:
+        snow_ci_query_kind: cmdb
+        snow_ci_batch:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        snow_ci_query_result:
+          failed: false
+          record:
+            - sys_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+    - name: Confirm the missing CMDB sys_id is not unverified
+      ansible.builtin.assert:
+        that:
+          - snow_ci_cmdb_found == ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']
+          - snow_ci_unverified | length == 0
+          - not (snow_ci_systemic | bool)
+        fail_msg: A complete CMDB read did not separate a missing CI.
+
+    - name: An existing task_ci reference is not a create candidate
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_note_query.yml
+      vars:
+        snow_ci_query_kind: existing
+        snow_ci_batch:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        snow_ci_query_result:
+          failed: false
+          record:
+            - sys_id: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+              task:
+                value: cccccccccccccccccccccccccccccccc
+              ci_item:
+                value: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+
+    - name: Confirm only the matched relationship is existing
+      ansible.builtin.assert:
+        that:
+          - snow_ci_existing == ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']
+          - not (snow_ci_systemic | bool)
+        fail_msg: An existing task_ci reference was not recognized.
+
+    - name: A full result page does not prove the other CI is absent
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_note_query.yml
+      vars:
+        snow_ci_query_kind: existing
+        snow_ci_batch:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        snow_ci_query_result:
+          failed: false
+          record:
+            - sys_id: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+              task: cccccccccccccccccccccccccccccccc
+              ci_item: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            - sys_id: ffffffffffffffffffffffffffffffff
+              task: cccccccccccccccccccccccccccccccc
+              ci_item: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+    - name: Confirm the full page leaves the other CI unverified
+      ansible.builtin.assert:
+        that:
+          - "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' in snow_ci_existing"
+          - "'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' in snow_ci_unverified"
+          - snow_ci_failure_class == 'api'
+        fail_msg: A full result page was treated as proof that a CI is unlinked.
+
+    - name: Record one individual create failure and one success
+      ansible.builtin.set_fact:
+        snow_ci_systemic: false
+        snow_ci_failure_class: ""
+        snow_task_ci_creates:
+          results:
+            - failed: false
+              snow_ci_sys_id: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+            - failed: true
+              snow_ci_sys_id: cccccccccccccccccccccccccccccccc
+              msg: "Unexpected response - 400 {\"message\":\"one CI\"}"
+
+    - name: Classify the create results
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_note_posts.yml
+
+    - name: Confirm the create outcomes stay separate
+      ansible.builtin.assert:
+        that:
+          - snow_ci_posted == ['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']
+          - "'cccccccccccccccccccccccccccccccc' in snow_ci_failed"
+          - "'cccccccccccccccccccccccccccccccc' not in snow_ci_unverified"
+          - not (snow_ci_systemic | bool)
+          - "'one CI' not in snow_ci_failure_class"
+        fail_msg: An individual create failure was mixed with the unverified list.
+
+    - name: Confirm the posted CI and the previously linked CI
+      ansible.builtin.set_fact:
+        snow_ci_confirmed: []
+        snow_ci_systemic: false
+
+    - name: Read back both relationships
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_note_query.yml
+      vars:
+        snow_ci_query_kind: verify
+        snow_ci_batch:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        snow_ci_query_result:
+          failed: false
+          record:
+            - sys_id: 11111111111111111111111111111111
+              task: cccccccccccccccccccccccccccccccc
+              ci_item: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            - sys_id: 22222222222222222222222222222222
+              task: cccccccccccccccccccccccccccccccc
+              ci_item: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+    - name: Publish a partial association
+      ansible.builtin.set_fact:
+        snow_ci_sys_ids_normalized:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          - bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          - cccccccccccccccccccccccccccccccc
+        snow_change_number_resolved: CHG0001001
+
+    - name: Build the partial result
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_publish.yml
+
+    - name: Confirm partial success does not authorize every CI
+      ansible.builtin.assert:
+        that:
+          - not (snow_result.success | bool)
+          - snow_result.failure_class == 'partial'
+          - snow_result.confirmed_ci_sys_ids | sort == ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']
+          - snow_result.existing_ci_sys_ids == ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']
+          - snow_result.linked_ci_sys_ids == ['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']
+          - snow_result.failed_ci_sys_ids == ['cccccccccccccccccccccccccccccccc']
+          - snow_result.unverified_ci_sys_ids | length == 0
+          - "'not approved for patching' in snow_result.message"
+        fail_msg: Partial CI association was reported as success.
+
+    - name: Publish a fully confirmed rerun
+      ansible.builtin.set_fact:
+        snow_ci_sys_ids_normalized:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        snow_ci_confirmed:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        snow_ci_existing:
+          - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        snow_ci_posted: []
+        snow_ci_failed: []
+        snow_ci_unverified: []
+        snow_ci_systemic: false
+        snow_ci_failure_class: ""
+
+    - name: Build the rerun result
+      ansible.builtin.include_role:
+        name: servicenow_patching_change
+        tasks_from: add_cis_publish.yml
+
+    - name: Confirm an existing association is not newly linked
+      ansible.builtin.assert:
+        that:
+          - snow_result.success | bool
+          - snow_result.linked_ci_sys_ids | length == 0
+          - snow_result.existing_ci_sys_ids == ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']
+          - snow_result.failed_ci_sys_ids | length == 0
+          - snow_result.unverified_ci_sys_ids | length == 0
+        fail_msg: A rerun of an existing association was reported as a new link.

@@ -71,7 +71,7 @@ Set `snow_operation` to one of:
 | `create` | Opens one normal change in New. Requires `snow_allow_create: true`. |
 | `update` | Updates only the fields you pass, and can append a work note. An AAP job id, when present, is added to that note. |
 | `close` | Requests state Closed. Requires `snow_allow_close: true`, close notes, and a close code. |
-| `add_cis` | Links existing configuration item sys_ids through `task_ci`. Skips a CI that is already linked, then re-reads each relationship. |
+| `add_cis` | Links existing configuration item sys_ids through `task_ci` in batches. Creates only relationships a complete read did not find, then re-reads those batches. |
 | `attach_reports` | Uploads existing report files to the change. The file name is the attachment identity. |
 | `validate` | Fails closed. This is the future patch-authorization check. |
 
@@ -81,7 +81,7 @@ Set `snow_operation` to one of:
 
 `update` does not change approval or state. Closure goes through `close`. On update, the work note is `snow_work_notes` plus `AAP job <id>` when a job id is available. The id is the first non-empty value among `snow_aap_job_id`, `tower_job_id`, and `awx_job_id`. Those AAP variables are optional. A missing job id does not fail the update.
 
-`add_cis` reads the change, confirms each sys_id exists in `cmdb_ci`, then queries `task_ci` for `task=<change sys_id>^ci_item=<CI sys_id>`. `servicenow.itsm` 2.6.3 returns that list from `api_info` as `record`. The role posts a row only when that list is empty, then reads `task_ci` again. A reference field may be a sys_id string or a mapping with `value`. Success requires the follow-up read to show exactly one matching relationship. The POST response is not proof. Set `snow_task_ci_diagnostics: true` to log row counts and field types without the payload. The 32-character hexadecimal check happens before any API call and only checks format. This role does not create configuration items and it does not set the change `cmdb_ci` field.
+`add_cis` reads the change once. It then validates `cmdb_ci` with `api_info` queries of `sys_idIN...`, reads existing `task_ci` rows with `task=<change sys_id>^ci_itemIN...`, posts only the sys_ids missing from a complete read, and confirms with the same batched read. The default batch is `snow_ci_batch_size` 50, from 1 to 100. `servicenow.itsm` 2.6.3 `api_info` has no limit or offset argument; its Table client pages at 1000 rows. A failed query, a missing `record` list, or a full 1000-row page is incomplete. Those CIs are `unverified_ci_sys_ids` and are not posted. A CI absent from a successful shorter page is an individual failure. Authentication, permission, and connectivity failures stop later writes. A reference field may be a sys_id string or a mapping with `value`. Success requires the confirmation read to show the relationship. One matching row is enough, so a rerun does not add a duplicate. The POST response is not proof. `snow_result.success` is true only when every requested CI is confirmed. Set `snow_task_ci_diagnostics: true` to log counts only. The 32-character hexadecimal check happens before any API call and only checks format. This role does not create configuration items and it does not set the change `cmdb_ci` field.
 
 `attach_reports` reads the change, checks that each path is a readable file on the controller, and uploads those files with `servicenow.itsm.attachment_upload` to table `change_request` and that change's sys_id. It then reads `sys_attachment` and checks the file name, table, sys_id, and byte size. The collection treats the file name as the attachment identity: the same name and the same bytes are left unchanged, and the same name with different bytes overwrites that attachment. A repeated run does not create a second attachment of the same name. This operation does not update other change fields and does not close the change.
 
@@ -99,7 +99,8 @@ Report files exist only on the execution node for the job that created them. A l
 | `snow_change_number` | `""` | read, update, close, add_cis, attach_reports |
 | `snow_change_sys_id` | `""` | add_cis, instead of or together with the number |
 | `snow_ci_sys_ids` | `[]` | add_cis. List of CI sys_ids. Format is checked first, then `cmdb_ci`. |
-| `snow_task_ci_diagnostics` | `false` | add_cis. Logs row counts and field types when confirmation fails. |
+| `snow_ci_batch_size` | `50` | add_cis. Sys_ids per `cmdb_ci` and `task_ci` query. Minimum 1, maximum 100. |
+| `snow_task_ci_diagnostics` | `false` | add_cis. Logs association counts only. |
 | `snow_report_files` | `[]` | attach_reports. Controller paths. File names must be unique. |
 | `snow_aap_job_id` | `""` | update. Preferred job id for the work note. |
 | `snow_short_description` | `""` | create (required), update (optional) |
@@ -143,15 +144,18 @@ On create and update, work notes are sent as `other.work_notes` because `change_
 | Key | Meaning |
 | --- | --- |
 | `operation` | The operation that ran |
-| `success` | `true` after read, create, update, close, add_cis, or attach_reports. `false` for validate, which then fails. |
+| `success` | `true` after read, create, update, close, or attach_reports. `true` for add_cis only when every requested CI is confirmed. `false` for validate and for a partial add_cis, which then fails. |
 | `number` | Change number, or empty for validate |
 | `sys_id` | Change sys_id, or empty for validate |
 | `state` | Collection value when ServiceNow returned one (`new`, `assess`, `authorize`, `scheduled`, `implement`, `review`, `closed`, `canceled`, or the raw value when the instance uses a custom state) |
 | `approval` | Record value when present, otherwise empty |
 | `message` | Short status |
-| `linked_ci_sys_ids` | Present after `add_cis`. CIs whose relationship was absent before this run and confirmed afterward. |
-| `existing_ci_sys_ids` | Present after `add_cis`. CIs that already had a `task_ci` row. |
-| `confirmed_ci_sys_ids` | Present after `add_cis`. Every requested CI that the follow-up read confirmed. |
+| `linked_ci_sys_ids` | Present after `add_cis`. Newly posted relationships that the confirmation read found. |
+| `existing_ci_sys_ids` | Present after `add_cis`. Confirmed CIs that already had a `task_ci` row. |
+| `confirmed_ci_sys_ids` | Present after `add_cis`. Requested CIs found by the confirmation read. |
+| `failed_ci_sys_ids` | Present after `add_cis`. Individual CI failures. A failed lookup is not in this list. |
+| `unverified_ci_sys_ids` | Present after `add_cis`. CIs whose lookup failed or was incomplete. |
+| `failure_class` | Present after `add_cis`. Empty on success. Otherwise `authentication`, `permission`, `connectivity`, `api`, or `partial`. |
 | `attachments` | Present after `attach_reports`. Each item has `path`, `file_name`, `sys_id`, and `size_bytes`. |
 | `content_updated` | Present after `attach_reports`. `true` when ServiceNow stored new or replaced bytes for at least one file name. |
 
@@ -311,7 +315,7 @@ Before the first non-production job: read an existing change, attach the three s
 - Close codes are the three collection choices. Client choice lists and `change_request_mapping` are not configurable yet.
 - Some instances require `assignment_group` before a transition. Pass the group name in `snow_change_fields` when yours does. The module documents that requirement more broadly than its 2.6.3–2.16.0 argument checks enforce for `closed`.
 - Work notes append on every update that includes `snow_work_notes` or a resolved AAP job id.
-- `add_cis` is idempotent for the same change and CI sys_id. It does not create CIs, and a second run does not insert a duplicate `task_ci` row. Success means a follow-up `api_info` read, returned in `record`, saw each relationship. The role also requires each sys_id to exist in `cmdb_ci` before it posts `task_ci`.
+- `add_cis` is idempotent for the same change and CI sys_id. It does not create CIs, and a second run does not insert a duplicate `task_ci` row when the existing-row read succeeds. Success means a follow-up batched `api_info` read saw each relationship. A failed or full-page read does not prove a row is absent. The role also requires each sys_id to appear in a complete `cmdb_ci` read before it posts `task_ci`. `snow_result.success` is false while any requested CI is failed or unverified.
 - `attach_reports` does not create a second attachment when the file name already exists. Different bytes replace that attachment. Same bytes leave it unchanged. Two paths that share a file name are rejected before upload.
 - Returned `state` is the collection's label when it recognizes the value. `approval` is the value ServiceNow stored.
 - Client columns passed in `snow_change_fields` are sent as given. ServiceNow ACLs and business rules still decide whether they stick.

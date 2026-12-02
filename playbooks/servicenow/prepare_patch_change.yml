@@ -21,10 +21,9 @@
 #   snow_prepare_preview_only: false
 #   snow_prepare_allow_create: true
 #
-# The approved Standard Change template supplies assignment group, category,
-# justification, implementation plan, backout plan, short description,
-# description, and the Change primary CI. This job does not send those
-# fields. It POSTs once to
+# snow_change_payload is sent as the Standard Change POST data. The
+# default is an empty object, which leaves template values in place.
+# The job POSTs once to
 # /api/sn_chg_rest/change/standard/{snow_standard_change_template_id}
 # and then associates every selected inventory sys_id. It does not open a
 # Normal Change.
@@ -34,7 +33,7 @@
 #   snow_prepare_preview_only: false
 #   snow_prepare_existing_change_number: CHG0001234
 #
-# Creation uses the shared Standard Change POST. snow_prepare_standard_change
+# Creation uses the servicenow_patching role. snow_prepare_standard_change
 # stays true. snow_standard_change_template_id, snow_instance_url, and
 # snow_nonproduction_instance_url are administrator settings, not survey
 # inputs. snow_confirm_create must also be true before the POST is sent.
@@ -56,7 +55,6 @@
     snow_nonproduction_instance_url: ""
     snow_confirm_create: false
     snow_change_payload: {}
-    snow_dev_error_diagnostics: false
     snow_prepare_supported_waves:
       - windows_wave_1
       - windows_wave_2

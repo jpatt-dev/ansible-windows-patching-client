@@ -1,0 +1,32 @@
+---
+- name: Use the configured CI batch size
+  ansible.builtin.set_fact:
+    snow_ci_batch_size_resolved: "{{ snow_ci_batch_size | default(50) | int }}"
+
+- name: Reject a CI batch size outside 1 to 100
+  ansible.builtin.assert:
+    that:
+      - snow_ci_batch_size_resolved | int >= 1
+      - snow_ci_batch_size_resolved | int <= 100
+    fail_msg: snow_ci_batch_size must be a whole number from 1 to 100.
+
+- name: Split the CI sys_ids into batches
+  ansible.builtin.set_fact:
+    snow_ci_batches: "{{ snow_ci_plan }}"
+  vars:
+    snow_ci_plan: "{{ snow_ci_plan_template }}"
+    snow_ci_plan_template: |
+      {% set size = snow_ci_batch_size_resolved | int %}
+      {% set source = snow_ci_plan_source | default(snow_ci_sys_ids_normalized) %}
+      {% set ns = namespace(rows=[], chunk=[]) %}
+      {% for sys_id in source %}
+      {% set ns.chunk = ns.chunk + [sys_id] %}
+      {% if ns.chunk | length >= size %}
+      {% set ns.rows = ns.rows + [ns.chunk] %}
+      {% set ns.chunk = [] %}
+      {% endif %}
+      {% endfor %}
+      {% if ns.chunk | length > 0 %}
+      {% set ns.rows = ns.rows + [ns.chunk] %}
+      {% endif %}
+      {{ ns.rows }}

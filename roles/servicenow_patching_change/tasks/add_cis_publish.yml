@@ -1,0 +1,64 @@
+---
+- name: Publish confirmed, existing, linked, failed, and unverified CIs
+  ansible.builtin.set_fact:
+    snow_result: "{{ snow_ci_published }}"
+  vars:
+    snow_ci_published: "{{ snow_ci_published_template }}"
+    snow_ci_published_template: |
+      {% set requested = snow_ci_sys_ids_normalized | default([]) %}
+      {% set ns = namespace(
+           confirmed=(snow_ci_confirmed | default([]) | unique | list),
+           unverified=(snow_ci_unverified | default([]) | unique | list),
+           failed=(snow_ci_failed | default([]) | unique | list),
+           failure=snow_ci_failure_class | default(''),
+           text='') %}
+      {% set ns.unverified = ns.unverified | difference(ns.confirmed) | list %}
+      {% set ns.failed = ns.failed | difference(ns.confirmed) | difference(ns.unverified) | list %}
+      {% set leftovers = requested | difference((ns.confirmed + ns.unverified + ns.failed) | unique | list) %}
+      {% if snow_ci_systemic | default(false) | bool %}
+      {% set ns.unverified = (ns.unverified + leftovers) | unique | list %}
+      {% else %}
+      {% set ns.failed = (ns.failed + leftovers) | unique | list %}
+      {% endif %}
+      {% set existing = ns.confirmed | intersect(snow_ci_existing | default([])) | unique | list %}
+      {% set linked = ns.confirmed | difference(existing) | intersect(snow_ci_posted | default([])) | unique | list %}
+      {% set ready = (not (snow_ci_systemic | default(false) | bool))
+         and (ns.failed | length == 0)
+         and (ns.unverified | length == 0)
+         and ((ns.confirmed | sort) == (requested | sort)) %}
+      {% if ready %}
+      {% set ns.failure = '' %}
+      {% set ns.text = 'Associated ' ~ (ns.confirmed | length | string) ~ ' configuration items.' %}
+      {% set ns.text = ns.text ~ ' Existing ' ~ (existing | length | string) ~ ', newly linked ' ~ (linked | length | string) ~ '.' %}
+      {% elif snow_ci_systemic | default(false) | bool and ns.failure == 'authentication' %}
+      {% set ns.text = 'ServiceNow authentication failed before CI association completed. No association was created from an incomplete lookup.' %}
+      {% elif snow_ci_systemic | default(false) | bool and ns.failure == 'permission' %}
+      {% set ns.text = 'ServiceNow denied the CI association request. No association was created from an incomplete lookup.' %}
+      {% elif snow_ci_systemic | default(false) | bool and ns.failure == 'connectivity' %}
+      {% set ns.text = 'ServiceNow could not be reached before CI association completed. No association was created from an incomplete lookup.' %}
+      {% else %}
+      {% if ns.failure == '' %}
+      {% set ns.failure = 'partial' %}
+      {% endif %}
+      {% set ns.text = 'Confirmed ' ~ (ns.confirmed | length | string) ~ ', existing ' ~ (existing | length | string) %}
+      {% set ns.text = ns.text ~ ', newly linked ' ~ (linked | length | string) ~ ', failed ' ~ (ns.failed | length | string) %}
+      {% set ns.text = ns.text ~ ', unverified ' ~ (ns.unverified | length | string) ~ '.' %}
+      {% set ns.text = ns.text ~ ' Unconfirmed CIs are not approved for patching.' %}
+      {% endif %}
+      {{
+        {
+          'operation': 'add_cis',
+          'success': ready,
+          'number': snow_change_number_resolved | default(''),
+          'sys_id': snow_change_sys_id_resolved | default(''),
+          'state': snow_change_state_resolved | default(''),
+          'approval': snow_change_approval_resolved | default(''),
+          'message': ns.text,
+          'failure_class': ns.failure,
+          'confirmed_ci_sys_ids': ns.confirmed | sort,
+          'existing_ci_sys_ids': existing | sort,
+          'linked_ci_sys_ids': linked | sort,
+          'failed_ci_sys_ids': ns.failed | sort,
+          'unverified_ci_sys_ids': ns.unverified | sort
+        }
+      }}

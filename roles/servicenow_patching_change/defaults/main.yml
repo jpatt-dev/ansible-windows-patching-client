@@ -12,9 +12,17 @@ snow_change_sys_id: ""
 # Configuration item sys_ids to attach to the change. Used by add_cis.
 snow_ci_sys_ids: []
 
-# When true, add_cis logs row counts and reference-field types only.
-# It does not log credentials or the ServiceNow payload.
+# When true, add_cis logs association counts only.
+# It does not log credentials, query results, or the ServiceNow payload.
 snow_task_ci_diagnostics: false
+
+# cmdb_ci and task_ci reads use IN queries of this many sys_ids.
+# 1 through 100. Each query stays inside one Table API page.
+snow_ci_batch_size: 50
+
+# servicenow.itsm 2.6.3 TableClient pages at 1000 rows.
+# A full page is an incomplete answer, so those CIs stay unverified.
+snow_ci_result_page_size: 1000
 
 # Optional AAP job id recorded on update work notes.
 # When empty, tower_job_id or awx_job_id is used if AAP defined it.

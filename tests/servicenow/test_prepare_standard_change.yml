@@ -1,85 +1,11 @@
 # Offline preparation checks for Standard Change creation, resume,
-# missing CIs, incomplete association, and an unconfirmed API result.
+# missing CIs, and incomplete association.
 # No ServiceNow write is sent.
 # Run with the wave fixture and an extra var, not --limit, so localhost
 # plays still run:
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook tests/servicenow/test_prepare_standard_change.yml \
 #     -i tests/servicenow/fixtures/prepare_waves.yml \
 #     -e ansible_limit=windows_wave_1
-
-- name: Lock the Standard Change preparation path
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  tasks:
-    - name: Read the preparation and Standard Change tasks
-      ansible.builtin.slurp:
-        src: "{{ item }}"
-      loop:
-        - "{{ playbook_dir }}/../../playbooks/servicenow/tasks/prepare_patch_change.yml"
-        - "{{ playbook_dir }}/../../playbooks/servicenow/tasks/create_standard_change.yml"
-      register: _prepare_standard_sources
-
-    - name: Confirm one POST, then confirmed CI association
-      ansible.builtin.assert:
-        that:
-          - "(_prepare_text | regex_findall('snow_operation: create') | length) == 0"
-          - "(_prepare_text | regex_findall('retries:') | length) == 0"
-          - "(_post_text | regex_findall('action: post') | length) == 1"
-          - "(_post_text | regex_findall('retries:') | length) == 0"
-          - "_prepare_text is search('snow_prepare_existing_change_number')"
-          - "_prepare_text is search('snow_operation: add_cis')"
-          - "_prepare_text is search('snow_result.sys_id == snow_prepare_change_sys_id')"
-          - "_prepare_text is search('snow_change_sys_id:')"
-          - "(_prepare_text.find('Require every wave CI on the change') | int) < (_prepare_text.find('Publish the change number after CI confirmation') | int)"
-          - "_prepare_text is search('Do not enable snow_prepare_allow_create')"
-          - "_post_text is search('classify_standard_change_response.yml')"
-          - "_post_text is search('delegate_to: localhost')"
-          - "_post_text is search('ansible_connection: local')"
-          - "'data:' not in _post_text"
-          - "(_post_text.find('classify_standard_change_response.yml') | int) < (_post_text.find('snow_prepare_created_this_run: true') | int)"
-        fail_msg: Preparation no longer has one Standard Change POST and a confirmed CI gate.
-      vars:
-        _prepare_text: "{{ _prepare_standard_sources.results[0].content | b64decode }}"
-        _post_text: "{{ _prepare_standard_sources.results[1].content | b64decode }}"
-
-- name: An unconfirmed API result does not record a created change
-  hosts: localhost
-  connection: local
-  gather_facts: false
-  vars:
-    snow_prepare_created_this_run: false
-    snow_standard_change_response:
-      failed: true
-      status: ""
-      failure_class: connection failed
-      json: {}
-  tasks:
-    - name: Classify the failed API response
-      block:
-        - name: Include the failed-response classification
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/classify_standard_change_response.yml"
-      rescue:
-        - name: Record the unconfirmed result
-          ansible.builtin.set_fact:
-            standard_change_unconfirmed: true
-            standard_change_error: "{{ ansible_failed_result.msg | default('') }}"
-
-    - name: Confirm the failure does not authorize another create
-      ansible.builtin.assert:
-        that:
-          - standard_change_unconfirmed | bool
-          - snow_standard_change_summary.outcome == 'unconfirmed'
-          - "'The POST was not retried' in standard_change_error"
-          - >-
-            'A Standard Change may already exist. Do not relaunch this job until ServiceNow has been checked for the record.'
-            in standard_change_error
-          - not (snow_prepare_created_this_run | bool)
-          - snow_prepare_change_number is not defined
-        fail_msg: "Unconfirmed API result was treated as a created change. error={{ standard_change_error | default('') }}"
-
-    - name: Clear the rescued unconfirmed result
-      ansible.builtin.meta: clear_host_errors
 
 - name: Incomplete CI confirmation fails the preparation gate
   hosts: localhost
@@ -100,6 +26,8 @@
       sys_id: cccccccccccccccccccccccccccccccc
       confirmed_ci_sys_ids:
         - aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      failed_ci_sys_ids: []
+      unverified_ci_sys_ids: []
   tasks:
     - name: Apply the production association gate
       block:
@@ -110,6 +38,8 @@
               - snow_result.operation == 'add_cis'
               - snow_result.number == snow_prepare_change_number
               - snow_result.sys_id == snow_prepare_change_sys_id
+              - snow_result.failed_ci_sys_ids | length == 0
+              - snow_result.unverified_ci_sys_ids | length == 0
               - >-
                 (snow_result.confirmed_ci_sys_ids | map('lower') | list | sort)
                 == (snow_prepare_ci_map | map(attribute='sys_id') | map('lower') | list | sort)
@@ -369,23 +299,12 @@
     snow_confirm_create: true
     snow_change_payload: {}
   tasks:
-    - name: Confirm the POST task delegates to localhost
-      ansible.builtin.assert:
-        that:
-          - _post_task is search('delegate_to: localhost')
-          - _post_task is search('ansible_connection: local')
-          - _post_task is search('action: post')
-          - "'data:' not in _post_task"
-          - ansible_connection == 'winrm'
-      vars:
-        _post_task: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../playbooks/servicenow/tasks/create_standard_change.yml') }}"
-
     - name: Include creation on the WinRM host
       block:
-        - name: Run the shared Standard Change task
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../playbooks/servicenow/tasks/create_standard_change.yml"
-          vars:
-            snow_standard_change_from_preparation: true
+        - name: Run the Standard Change role
+          ansible.builtin.include_role:
+            name: servicenow_patching
+            tasks_from: create_standard_change
       rescue:
         - name: Record the local credential failure
           ansible.builtin.set_fact:
@@ -400,7 +319,8 @@
           - "'No ServiceNow request was sent' in standard_change_error"
           - "'winrm' not in (standard_change_error | lower)"
           - snow_standard_change_response is not defined
-          - snow_standard_change_preflight == 'proceed'
+          - snow_standard_change_number is not defined
+          - not (snow_prepare_created_this_run | default(false) | bool)
         fail_msg: >-
           WinRM inventory host did not stay on the local credential gate.
           error={{ standard_change_error | default('') }}

@@ -228,80 +228,41 @@ Normal patch operations do not require Git changes.
 - Apply fails closed when a pending reboot remains.
 - Standalone Precheck is fail-closed on `precheck_status` `blocked` or `failed`.
 
-## Standard Change creation proof of concept
+## Standard Change creation
 
-`playbooks/servicenow/create_standard_change.yml` sends one POST to
-`/api/sn_chg_rest/change/standard/{template_id}`. It is not part of Full
-Patch, Precheck, incident creation, or change preparation. The client
-confirmed that endpoint. The request body and the response fields are not
-confirmed. The playbook uses `servicenow.itsm.api`, the same module as
-the working incident import. That module returns `record` only after HTTP
-200 or 201 and does not return the status code. A job is successful only
-when that record has a number matching `CHG` plus digits and a 32-character
-hexadecimal sys_id. Any other result is unconfirmed and is not retried.
-
-Required extra variables:
+`playbooks/servicenow/create_standard_change.yml` runs the
+`servicenow_patching` role entry point `create_standard_change`. It is the
+localhost smoke test. Preparation uses the same entry point. The role sends
+one POST to `/api/sn_chg_rest/change/standard/{template_id}`.
+`snow_change_payload` is the `data` object. `{}` leaves template values in
+place. `servicenow.itsm.api` returns `record` only after HTTP 200 or 201.
+The role publishes the change number only when that record has a number
+matching `CHG` plus digits and a 32-character hexadecimal sys_id. Any other
+result is not published and is not retried.
 
 | Variable | Purpose |
 | --- | --- |
-| `snow_instance_url` | `https` host of the nonproduction instance. No user, password, or path. |
+| `snow_instance_url` | `https` host. No user, password, or path. |
 | `snow_nonproduction_instance_url` | Must exactly match `snow_instance_url`. |
-| `snow_standard_change_template_id` | Path token supplied by ServiceNow. Not assumed to be a producer version sys_id. |
-| `snow_change_payload` | JSON object sent as the body. `{}` until the required fields are confirmed. |
+| `snow_standard_change_template_id` | One path token supplied by ServiceNow. |
+| `snow_change_payload` | Dictionary sent as the POST data. |
 | `snow_confirm_create` | Default `false`. `true` sends one POST. |
 
-Authentication is the existing AAP custom credential. `SN_HOST` must be
-visible to the play and must exactly match `snow_instance_url`. The POST
-is sent only to that validated instance. `servicenow.itsm` reads
-`SN_USERNAME` and `SN_PASSWORD` from the module environment. This playbook
-does not pre-check those two names with `lookup('env')` and does not read
-the password from a playbook variable. An empty lookup does not prove the
-credential is missing.
-
-`snow_dev_error_diagnostics` defaults to `false`. Set it `true` only on the
-DEV job. Details are shown only when
-`playbooks/servicenow/standard_change_dev_instance.yml` contains the same
-URL as the validated instance. Replace `PLACEHOLDER` in that file with the
-approved DEV URL. Until it is replaced, diagnostics fail closed and the
-response body stays hidden. The playbook reads that file directly, so a Job
-Template variable cannot replace it. A job that supplies
-`snow_trusted_dev_instance_url` is rejected before any request. Matching
-`snow_instance_url` and `snow_nonproduction_instance_url` does not authorize
-diagnostics. A job that supplies `_snow_*` or another internal result
-name is rejected before any request. The extra output is an allowlisted
-category and, when the HTTP 400 body names an approved change field in a
-validation phrase, one error code and one field name. A body that cannot
-be classified is reported as `empty_response_body`, `non_json_response`,
-`json_decode_failed`, `json_unrecognized_structure`, or
-`response_too_large`. The body itself is not displayed.
-
-Local syntax check, with no POST:
+Authentication is the existing AAP custom credential. `SN_HOST` must match
+`snow_instance_url`. `servicenow.itsm` reads `SN_USERNAME` and
+`SN_PASSWORD` from the module environment. The playbook does not pass
+those values. Check mode does not send the POST. The API task has no
+retries and `no_log: true`.
 
 ```bash
 ansible-playbook --syntax-check playbooks/servicenow/create_standard_change.yml
-```
-
-Dry run, with no POST, using the placeholder example:
-
-```bash
 ansible-playbook playbooks/servicenow/create_standard_change.yml \
   -e @playbooks/servicenow/create_standard_change.example.yml
 ```
 
-In AAP, use inventory `localhost`, that credential, and the same extra vars.
-Set `snow_confirm_create` to `true` only for one intended nonproduction test.
-Check mode does not send the POST. The task has no retries. The response
-body is not displayed. An unconfirmed result says a Standard Change may
-already exist and must be checked in ServiceNow before the job is relaunched.
-It does not say that no Change was created.
-
-After a success summary, open the change number in the nonproduction
-ServiceNow instance and confirm the template, state, and fields. Do not
-run the playbook again while a prior result is unconfirmed.
-
-Still to confirm with the ServiceNow team: the required JSON fields, where
-the change number and sys_id appear, which field proves the record is a
-Standard Change, and the authorized nonproduction instance name.
+The second command fails before a POST because `snow_confirm_create` is
+false. Set it to `true` only for one intended nonproduction test. After a
+published number, confirm the record in ServiceNow before using it.
 
 ## Documentation
 
