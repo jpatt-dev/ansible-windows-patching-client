@@ -160,4 +160,22 @@
 
   ########################
 
-  
+  - name: Retrieve parent Change reference fields
+  servicenow.itsm.api_info:
+    instance:
+      host: "{{ lookup('ansible.builtin.env', 'SN_HOST') }}"
+      validate_certs: true
+    api_path: api/now/table/change_request
+    sysparm_query: "sys_id={{ hostvars['localhost'].snow_patch_change.sys_id }}"
+    exclude_reference_link: true
+    columns:
+      - cmdb_ci
+      - assigned_to
+      - assignment_group
+  delegate_to: localhost
+  become: false
+  register: snow_parent_fields
+  no_log: true
+
+
+  ##########################
