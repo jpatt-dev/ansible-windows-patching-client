@@ -110,3 +110,54 @@
 
 ########################################################
 
+- name: Retrieve parent Change reference fields
+  servicenow.itsm.api_info:
+    resource: change_request
+    sysparm_query: "sys_id={{ hostvars['localhost'].snow_patch_change.sys_id }}"
+    exclude_reference_link: true
+    columns:
+      - cmdb_ci
+      - assigned_to
+      - assignment_group
+  register: snow_parent_fields
+  no_log: true
+
+- name: Validate required parent Change fields
+  ansible.builtin.assert:
+    that:
+      - snow_parent_fields.record | length == 1
+      - snow_parent_fields.record[0].cmdb_ci | default('') | length == 32
+      - snow_parent_fields.record[0].assigned_to | default('') | length == 32
+      - snow_parent_fields.record[0].assignment_group | default('') | length == 32
+    fail_msg: "Parent Change is missing required reference fields."
+
+- name: Populate required Change Task fields
+  servicenow.itsm.api:
+    api_path: api/now/table/change_task
+    action: patch
+    sys_id: "{{ snow_completion_task.sys_id }}"
+    data:
+      cmdb_ci: "{{ snow_parent_fields.record[0].cmdb_ci }}"
+      assigned_to: "{{ snow_parent_fields.record[0].assigned_to }}"
+      assignment_group: "{{ snow_parent_fields.record[0].assignment_group }}"
+  no_log: true
+
+
+  ########################
+
+  - name: Complete Change Task
+  servicenow.itsm.api:
+    api_path: api/now/table/change_task
+    action: patch
+    sys_id: "{{ snow_completion_task.sys_id }}"
+    data:
+      state: "3"
+      close_code: successful
+      close_notes: "AAP automated patching and validation completed successfully."
+      work_notes: "{{ snow_patching_work_note }}"
+  register: snow_ctask_close_response
+  no_log: true
+
+  ########################
+
+  
