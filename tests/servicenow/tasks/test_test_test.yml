@@ -179,3 +179,14 @@
 
 
   ##########################
+
+- name: Debug parent Change reference fields
+  ansible.builtin.debug:
+    msg:
+      record_count: "{{ snow_parent_fields.record | length }}"
+      cmdb_ci: "{{ snow_parent_fields.record[0].cmdb_ci | default('missing') }}"
+      assigned_to: "{{ snow_parent_fields.record[0].assigned_to | default('missing') }}"
+      assignment_group: "{{ snow_parent_fields.record[0].assignment_group | default('missing') }}"
+  when: snow_parent_fields.record | length == 1
+
+  ##########################
