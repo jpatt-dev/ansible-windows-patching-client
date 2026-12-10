@@ -92,3 +92,21 @@
 
 ########################
 
+- name: Complete Change Task
+  servicenow.itsm.api:
+    api_path: api/now/table/change_task
+    action: patch
+    sys_id: "{{ snow_completion_task.sys_id }}"
+    data:
+      state: "3"
+      cmdb_ci: "{{ hostvars['localhost'].snow_patch_change.cmdb_ci }}"
+      assigned_to: "{{ hostvars['localhost'].snow_patch_change.assigned_to }}"
+      assignment_group: "{{ hostvars['localhost'].snow_patch_change.assignment_group }}"
+      close_code: successful
+      close_notes: "AAP automated patching and validation completed successfully."
+      work_notes: "{{ snow_patching_work_note }}"
+  register: snow_ctask_close_response
+  no_log: true
+
+########################################################
+
