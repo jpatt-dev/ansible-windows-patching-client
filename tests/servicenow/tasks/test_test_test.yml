@@ -1,0 +1,94 @@
+---
+- name: Start Testing Change Task
+  servicenow.itsm.api:
+    api_path: api/now/table/change_task
+    action: patch
+    sys_id: "{{ snow_completion_task.sys_id }}"
+    data:
+      state: "2"
+  register: snow_testing_start_response
+  when: snow_completion_task.change_task_type == 'testing'
+  no_log: true
+
+- name: Verify Testing Change Task started
+  ansible.builtin.assert:
+    that:
+      - snow_testing_start_response.record is mapping
+      - snow_testing_start_response.record.state | string == '2'
+  when: snow_completion_task.change_task_type == 'testing'
+
+- name: Attach patch evidence to Change Task
+  servicenow.itsm.attachment_upload:
+    table_name: change_task
+    table_sys_id: "{{ snow_completion_task.sys_id }}"
+    attachments:
+      - path: "{{ patch_final_report_json_path }}"
+        name: "{{ patch_final_report_json_path | basename }}"
+      - path: "{{ patch_final_report_csv_path }}"
+        name: "{{ patch_final_report_csv_path | basename }}"
+  no_log: true
+
+- name: Complete Change Task
+  servicenow.itsm.api:
+    api_path: api/now/table/change_task
+    action: patch
+    sys_id: "{{ snow_completion_task.sys_id }}"
+    data:
+      state: "3"
+      assigned_to: "{{ hostvars['localhost'].snow_patch_change.assigned_to }}"
+      close_code: successful
+      close_notes: "AAP automated patching and validation completed successfully."
+      work_notes: "{{ snow_patching_work_note }}"
+  register: snow_ctask_close_response
+  no_log: true
+
+- name: Verify Change Task closure
+  ansible.builtin.assert:
+    that:
+      - snow_ctask_close_response.record is mapping
+      - snow_ctask_close_response.record.state | string == '3'
+    success_msg: "{{ snow_completion_task.number }} successfully closed."
+    fail_msg: "{{ snow_completion_task.number }} failed to close."
+
+
+########################
+
+    - name: Complete required Change Tasks
+      run_once: true
+      when:
+        - snow_patching_complete_ctasks_enabled | default(false) | bool
+        - operator_authorize_patch_install | default(false) | bool
+      block:
+        - name: Verify patch results before successful closure
+          ansible.builtin.assert:
+            that:
+              - patch_workflow_report.status_counts.failed | int == 0
+              - patch_workflow_report.status_counts.degraded | int == 0
+              - patch_workflow_report.status_counts.blocked | int == 0
+              - patch_workflow_report.status_counts.unknown | int == 0
+              - patch_workflow_report.manual_followup_hosts | length == 0
+              - not (snow_patching_update_failed | bool)
+              - not (snow_patching_attach_failed | bool)
+              - not (snow_patching_incident_failed | bool)
+              - not (hostvars['localhost'].snow_change_window_gate_failed | default(false) | bool)
+              - snow_patching_update_cr_enabled | bool
+              - snow_patching_attach_reports_enabled | bool
+            fail_msg: "Patch results do not permit successful CTASK closure."
+
+        - name: Complete Implementation and Testing Change Tasks
+          ansible.builtin.include_tasks: tasks/snow_complete_ctask.yml
+          loop:
+            - "{{ hostvars['localhost'].snow_patch_implementation }}"
+            - "{{ hostvars['localhost'].snow_patch_testing }}"
+          loop_control:
+            loop_var: snow_completion_task
+            label: "{{ snow_completion_task.number }}"
+
+      rescue:
+        - name: Record Change Task completion failure
+          ansible.builtin.set_fact:
+            snow_patching_ctask_failed: true
+            snow_patching_ctask_error: "{{ ansible_failed_result.msg | default('CTASK completion failed') }}"
+
+########################
+
