@@ -190,3 +190,14 @@
   when: snow_parent_fields.record | length == 1
 
   ##########################
+
+      - name: Debug CI association results
+      ansible.builtin.debug:
+        msg:
+          ci_count: "{{ _all_hosts_with_sys_ids | length }}"
+          ci_sys_ids: "{{ _all_hosts_with_sys_ids | map(attribute='sys_id') | list }}"
+          changed: "{{ snow_task_ci_creates.changed }}"
+          response: "{{ snow_task_ci_creates.record | default('missing') }}"
+
+          #####
+          
