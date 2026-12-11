@@ -217,4 +217,71 @@
 
   #####
 
-  
+---
+- name: Close completed Standard Change
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Retrieve parent Change
+      servicenow.itsm.api_info:
+        api_path: api/now/table/change_request
+        sysparm_query: "number={{ change_ticket_id }}"
+        exclude_reference_link: true
+      register: snow_close_change
+      no_log: true
+
+    - name: Validate parent Change is in Review
+      ansible.builtin.assert:
+        that:
+          - snow_close_change.record | length == 1
+          - snow_close_change.record[0].state | string == '0'
+        fail_msg: "Change must be in Review."
+
+    - name: Retrieve related Change Tasks
+      servicenow.itsm.api_info:
+        api_path: api/now/table/change_task
+        sysparm_query: "change_request={{ snow_close_change.record[0].sys_id }}"
+        exclude_reference_link: true
+      register: snow_close_ctasks
+      no_log: true
+
+    - name: Verify both Change Tasks are closed
+      ansible.builtin.assert:
+        that:
+          - snow_close_ctasks.record | length == 2
+          - snow_close_ctasks.record | map(attribute='state') | map('string') | reject('equalto', '3') | list | length == 0
+          - snow_close_authorized | default(false) | bool
+        fail_msg: "Change Tasks are not closed or closure is not authorized."
+
+    - name: Close parent Change
+      servicenow.itsm.api:
+        api_path: api/now/table/change_request
+        action: patch
+        sys_id: "{{ snow_close_change.record[0].sys_id }}"
+        data:
+          state: "3"
+          close_code: successful
+          close_notes: "AAP patching and post-implementation validation completed successfully."
+      register: snow_parent_close_response
+      no_log: true
+
+    - name: Retrieve Change after closure
+      servicenow.itsm.api_info:
+        api_path: api/now/table/change_request
+        sysparm_query: "number={{ change_ticket_id }}"
+        exclude_reference_link: true
+      register: snow_closed_change
+      no_log: true
+
+    - name: Verify parent Change closure
+      ansible.builtin.assert:
+        that:
+          - snow_closed_change.record | length == 1
+          - snow_closed_change.record[0].state | string == '3'
+        success_msg: "{{ change_ticket_id }} successfully closed."
+        fail_msg: "ServiceNow did not confirm Change closure."
+
+########################
+
