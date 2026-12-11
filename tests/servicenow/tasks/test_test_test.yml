@@ -335,3 +335,162 @@
   
 #################
 
+    - name: Record rejected incident candidates
+      ansible.builtin.include_tasks: snow_followup_incident_one.yml
+      loop: "{{ snow_patching_incident_candidates | rejectattr('action', 'equalto', 'create') | list }}"
+      loop_control:
+        loop_var: snow_followup_candidate
+
+    - name: Create grouped follow-up incidents
+      ansible.builtin.include_tasks: snow_followup_incident_group.yml
+      loop: "{{ snow_patching_incident_candidates | selectattr('action', 'equalto', 'create') | list | batch(5) | list }}"
+      loop_control:
+        loop_var: snow_followup_group
+
+#################
+
+---
+- name: Initialize incident group
+  ansible.builtin.set_fact:
+    snow_group_number: ""
+    snow_group_success: false
+    snow_group_result_start: "{{ snow_patching_incident_results | length }}"
+    snow_group_message: "Incident group processing failed."
+
+- name: Create and associate grouped incident
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_shell_type: sh
+    ansible_shell_executable: /bin/sh
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  block:
+    - name: Create incident using first server
+      ansible.builtin.include_tasks: snow_followup_incident_one.yml
+      vars:
+        snow_followup_candidate: "{{ snow_followup_group | first }}"
+
+    - name: Capture incident result
+      ansible.builtin.set_fact:
+        snow_group_number: "{{ snow_patching_incident_results[-1].incident_number | default('') }}"
+
+    - name: Verify incident creation
+      ansible.builtin.assert:
+        that:
+          - snow_patching_incident_results[-1].success | bool
+          - snow_group_number is match('^INC[0-9]+$')
+
+    - name: Retrieve created incident
+      servicenow.itsm.api_info:
+        api_path: api/now/table/incident
+        sysparm_query: "number={{ snow_group_number }}"
+        exclude_reference_link: true
+        columns:
+          - sys_id
+          - cmdb_ci
+      register: snow_group_incident
+      no_log: true
+
+    - name: Validate incident identity
+      ansible.builtin.assert:
+        that:
+          - snow_group_incident.record | length == 1
+          - snow_group_incident.record[0].sys_id is match('^[0-9a-fA-F]{32}$')
+
+    - name: Populate incident primary CI
+      servicenow.itsm.api:
+        api_path: api/now/table/incident
+        action: patch
+        sys_id: "{{ snow_group_incident.record[0].sys_id }}"
+        data:
+          cmdb_ci: "{{ (snow_followup_group | first).ci_sys_id }}"
+      no_log: true
+
+    - name: Retrieve existing incident affected CIs
+      servicenow.itsm.api_info:
+        resource: task_ci
+        sysparm_query: "task={{ snow_group_incident.record[0].sys_id }}"
+        columns:
+          - ci_item
+        exclude_reference_link: true
+      register: snow_group_existing_cis
+      no_log: true
+
+    - name: Associate affected CIs with incident
+      servicenow.itsm.api:
+        resource: task_ci
+        action: post
+        data:
+          task: "{{ snow_group_incident.record[0].sys_id }}"
+          ci_item: "{{ item }}"
+      loop: "{{ snow_followup_group | map(attribute='ci_sys_id') | unique | difference(snow_group_existing_cis.record | map(attribute='ci_item') | list) }}"
+      no_log: true
+
+    - name: Confirm incident affected CIs
+      servicenow.itsm.api_info:
+        resource: task_ci
+        sysparm_query: "task={{ snow_group_incident.record[0].sys_id }}"
+        columns:
+          - ci_item
+        exclude_reference_link: true
+      register: snow_group_confirmed_cis
+      until: >-
+        (snow_followup_group | map(attribute='ci_sys_id') | list
+        | difference(snow_group_confirmed_cis.record | default([])
+        | map(attribute='ci_item') | list)) | length == 0
+      retries: 5
+      delay: 3
+      no_log: true
+
+    - name: Confirm grouped incident success
+      ansible.builtin.set_fact:
+        snow_group_success: true
+        snow_group_message: "Grouped incident and affected CIs confirmed."
+
+  rescue:
+    - name: Record grouped incident failure
+      ansible.builtin.set_fact:
+        snow_group_success: false
+        snow_group_message: "Failed at {{ ansible_failed_task.name }}"
+
+- name: Remove temporary first-server result
+  ansible.builtin.set_fact:
+    snow_patching_incident_results: "{{ snow_patching_incident_results[:(snow_group_result_start | int)] }}"
+
+- name: Record incident result for every server in group
+  ansible.builtin.set_fact:
+    snow_patching_incident_results: >-
+      {{
+        snow_patching_incident_results + [{
+          'hostname': item.hostname,
+          'inventory_hostname': item.inventory_hostname,
+          'ci_sys_id': item.ci_sys_id,
+          'change_ticket_id': item.change_ticket_id,
+          'incident_number': snow_group_number,
+          'success': snow_group_success,
+          'reused': false,
+          'message': snow_group_message
+        }]
+      }}
+  loop: "{{ snow_followup_group }}"
+
+#################
+
+    snow_followup_import_short: >-
+      Windows patch follow-up -
+      {{ snow_followup_group | default([snow_followup_candidate]) | length }}
+      system(s)
+
+    snow_followup_import_description: |-
+      Change: {{ snow_followup_candidate.change_ticket_id }}
+      AAP job: {{ snow_followup_candidate.aap_job_id }}
+
+      Affected systems:
+      {% for host in snow_followup_group | default([snow_followup_candidate]) %}
+      - {{ host.hostname }}: {{ host.reason_code }} - {{ host.reason }}
+      {% endfor %}
+
+  ##########################
+
+  
