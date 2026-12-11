@@ -285,3 +285,53 @@
 
 ########################
 
+    - name: Close the parent change after reporting and change tasks
+      run_once: true
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_shell_type: sh
+        ansible_shell_executable: /bin/sh
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      when:
+        - snow_change_close_enabled | default(false) | bool
+        - operator_authorize_patch_install | default(false) | bool
+      block:
+        - name: Verify results before parent Change closure
+          ansible.builtin.assert:
+            that:
+              - snow_patching_complete_ctasks_enabled | bool
+              - snow_patching_update_cr_enabled | bool
+              - snow_patching_attach_reports_enabled | bool
+              - not (snow_patching_ctask_failed | bool)
+              - not (snow_patching_update_failed | bool)
+              - not (snow_patching_attach_failed | bool)
+              - not (snow_patching_incident_failed | bool)
+              - not (hostvars['localhost'].snow_change_window_gate_failed | default(false) | bool)
+              - patch_workflow_report.total_systems | int > 0
+              - patch_workflow_report.status_counts.failed | int == 0
+              - patch_workflow_report.status_counts.degraded | int == 0
+              - patch_workflow_report.status_counts.blocked | int == 0
+              - patch_workflow_report.status_counts.unknown | int == 0
+              - patch_workflow_report.manual_followup_hosts | length == 0
+              - (ansible_play_hosts_all | map('extract', hostvars, 'patch_lifecycle_failed') | select('defined') | select | list | length) == 0
+
+        - name: Close and verify parent Change
+          ansible.builtin.include_tasks: tasks/snow_close_parent_change.yml
+
+        - name: Record successful parent Change closure
+          ansible.builtin.set_fact:
+            snow_parent_change_closed: true
+
+      rescue:
+        - name: Record parent Change closure failure
+          ansible.builtin.set_fact:
+            snow_patching_close_failed: true
+            snow_patching_close_error: "{{ ansible_failed_result.msg | default('Change closure failed') }}"
+      tags:
+        - report
+        - servicenow
+  
+#################
+
