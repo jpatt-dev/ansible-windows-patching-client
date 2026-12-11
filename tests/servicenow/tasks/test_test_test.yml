@@ -200,4 +200,21 @@
           response: "{{ snow_task_ci_creates.record | default('missing') }}"
 
           #####
-          
+    - name: Confirm affected CIs on Change
+      servicenow.itsm.api_info:
+        resource: task_ci
+        sysparm_query: "task={{ _snow_cr_sys_id }}"
+        columns:
+          - ci_item
+        exclude_reference_link: true
+      register: snow_confirmed_cis
+      until: >-
+        (_all_hosts_with_sys_ids | map(attribute='sys_id') | list
+        | difference(snow_confirmed_cis.record | default([])
+        | map(attribute='ci_item') | list)) | length == 0
+      retries: 6
+      delay: 10
+
+  #####
+
+  
