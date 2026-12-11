@@ -493,4 +493,20 @@
 
   ##########################
 
-  
+          - name: Verify follow-up incidents exist for affected systems
+          ansible.builtin.assert:
+            that:
+              - item.incident_status | default('') in ['created', 'reused']
+              - item.incident_number | default('') is match('^INC[0-9]+$')
+            fail_msg: "Missing follow-up incident for {{ item.inventory_hostname }}"
+            quiet: true
+          loop: "{{ patch_workflow_report.hosts }}"
+          loop_control:
+            label: "{{ item.inventory_hostname }}"
+          when:
+            - >
+              item.result in ['failed', 'degraded']
+              or (item.manual_followup_required | default(false) | bool)
+
+###################
+
